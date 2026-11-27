@@ -1,11 +1,19 @@
 # Repository Guidelines
 
 ## Project Structure & Module Organization
-- `src/main.rs` wires the winit event loop, camera, GPU drawer, and server.
-- Rendering lives under `src/gpu/` (camera controllers, shaders, textures like `*.png`, mesh/buffer helpers).
-- World logic and alot of utilities (the engine) sits in the seperate `voxine` package (voxel types, chunks, world generation).
-- Input is in `src/input/`.
-- A sweep algorithm for physics is implemented in `collision.rs`. 
+- `server` contains the server
+- `client` contains input, gpu and OS related stuff for a client
+  - `src/main.rs` wires the winit event loop, camera, GPU drawer, and server.
+  - Rendering lives under `src/gpu/` (camera controllers, shaders, textures like `*.png`, mesh/buffer helpers).
+  - Input is in `src/input/`.
+  - A sweep algorithm for physics is implemented in `collision.rs`. 
+- `shared` includes all code that has to run on both
+  - World logic and alot of utilities (the engine)
+  - Voxel types and world generation
+  - Core library entrypoint: `src/lib.rs`
+  - Engine and runtime modules: `src/engine.rs`, `src/task*.rs`, `src/worker.rs`, `src/mpsc.rs`
+  - Domain modules: `src/chunk/`, `src/world_gen/`, `src/physics/`, `src/netcode/`
+  - Experimental/legacy code: `src/deprecated/`
 
 ## Build, Test, and Development Commands
 - `cargo run` — launch the client with the default window and renderer.

@@ -510,7 +510,7 @@ impl<'a> Gpu<'a> {
             if let Some((offsets, slot_size, slot_id)) = self.mesh_map.get_mut(&chunk_id) {
                 let updated_slot =
                     self.vram_cache
-                        .write_slot(&self.device, &self.queue, *slot_id, &mesh.view());
+                        .write_slot(&self.device, &self.queue, *slot_id, mesh.view());
                 *slot_id = updated_slot;
                 *slot_size = mesh_len;
                 *offsets = mesh.offsets
@@ -522,7 +522,7 @@ impl<'a> Gpu<'a> {
                     &self.device,
                     &self.queue,
                     allocated_slot,
-                    &mesh.view(),
+                    mesh.view(),
                 );
 
                 self.mesh_map
@@ -615,7 +615,7 @@ impl<'a> Gpu<'a> {
             let chunks = frustum.flood_fill(&mut self.frustum_allocs, &self.mesh_map);
 
             for chunk in chunks {
-                let Some((offsets, size, slot_id)) = self.mesh_map.get(&chunk).cloned() else {
+                let Some((offsets, size, slot_id)) = self.mesh_map.get(chunk).cloned() else {
                     continue;
                 };
                 if size == 0 {

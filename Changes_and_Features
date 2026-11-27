@@ -42,18 +42,3 @@ Redstone System
     Das erlaubt es einem voll automatische Miner zu bauen - mehr Automatisierung, Yay!
     Bedrock kommt raus da es unten sowie oben keine Grenze mehr gibt.
     Obsidian, weiß noch nicht, erstmal nicht.
-
-
-Bens Terminal Program:
-
-echo "#!/bin/csh
-
-git pull
-cargo run
-" > ../run.csh
-chmod +x ../run.csh
-
-#### STOP NICHT WEITER KOPIEREN ####
-
-alias run="../run.sh"
-source ~/.zshrc

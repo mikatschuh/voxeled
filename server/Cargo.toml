@@ -1,0 +1,12 @@
+[package]
+name = "voxeled_server"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+voxine = { git = "https://github.com/mikatschuh/voxeled-engine" }
+rand = "*"
+hmac = "0.12"
+sha2 = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets"] }

@@ -360,7 +360,7 @@ impl InputEventFilter {
                         _ => return false,
                     };
 
-                    *movement_key = if is_pressed { true } else { false }
+                    *movement_key = is_pressed
                 }
                 _ => return false,
             },

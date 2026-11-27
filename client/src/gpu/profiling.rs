@@ -78,11 +78,10 @@ impl PerformanceStats {
         } else {
             self.visible_faces / u64::from(self.frames)
         };
-        let faces_per_chunk = if self.visible_chunks == 0 {
-            0
-        } else {
-            self.visible_faces / self.visible_chunks
-        };
+        let faces_per_chunk = self
+            .visible_faces
+            .checked_div(self.visible_chunks)
+            .unwrap_or(0);
         let faces_per_second = self.visible_faces as f64 / seconds;
 
         print_info!(

@@ -85,7 +85,7 @@ pub struct Error {
 
 impl From<Error> for voxine::error::ConfigError {
     fn from(value: Error) -> Self {
-        voxine::error::ConfigError::LogicError { msg: value.msg }
+        voxine::error::ConfigError::Logic { msg: value.msg }
     }
 }
 
@@ -301,7 +301,7 @@ impl LiveConfig {
             total_generation_distance: render_distance / 32.,
             max_chunks,
 
-            print_tps_per: print_tps_per,
+            print_tps_per,
             target_tps,
         }
     }

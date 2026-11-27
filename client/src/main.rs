@@ -102,7 +102,7 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
             )
             .unwrap(),
             gpu: pollster::block_on(gpu::Gpu::connect_to(
-                &window,
+                window,
                 wgpu::PresentMode::AutoVsync,
                 &config,
             )),
