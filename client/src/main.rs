@@ -1,12 +1,11 @@
-use gilrs::Gilrs;
 use glam::{Vec2, Vec3};
+use input::InputEventCollector;
 use winit::{dpi::PhysicalSize, event::Event, event_loop::EventLoopWindowTarget};
 
 use crate::{
     config::{Config, LiveConfig},
     event_loop::make_window,
     gpu::{projection::View, window::Window},
-    input::InputEventFilter,
 };
 use voxine::{
     ComposableGenerator, DeltaTimeMeter, Frustum, Gen2D, Gen3D, Noise,
@@ -18,8 +17,6 @@ mod config;
 mod error;
 mod event_loop;
 mod gpu;
-#[allow(dead_code)]
-mod input;
 #[allow(unused)]
 mod playground;
 
@@ -42,7 +39,7 @@ struct EventHandler<'a> {
     config: Config,
     config_updates: rtrb::Consumer<LiveConfig>,
 
-    input_event_filter: InputEventFilter,
+    input_event_filter: InputEventCollector,
     frames_drawn: usize,
     change_mesh: bool,
     toggle_impl: bool,
@@ -108,7 +105,7 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
                 &config,
             )),
 
-            input_event_filter: input::InputEventFilter::new().expect("input event filter"),
+            input_event_filter: input::InputEventCollector::new().expect("input event filter"),
             frames_drawn: 0,
             change_mesh: true,
             toggle_impl: true,
@@ -124,8 +121,8 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
             .process_input_event(event, own_window_id);
     }
 
-    fn poll_gamepad(&mut self, gilrs: &mut Gilrs, focused: bool) {
-        self.input_event_filter.poll_gamepad(gilrs, focused);
+    fn poll_gamepad(&mut self, focused: bool) {
+        self.input_event_filter.poll_gamepad(focused);
     }
 
     fn generate_frame(

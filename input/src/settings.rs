@@ -3,7 +3,7 @@ use std::{fs::File, io::Read, path::Path};
 use serde::Deserialize;
 use winit::keyboard::KeyCode;
 
-use crate::input::error::InputResult;
+use crate::error::InputResult;
 
 pub struct KeyMap {
     pub forward: KeyCode,

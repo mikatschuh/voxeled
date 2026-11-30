@@ -8,14 +8,14 @@ use winit::{
     window::WindowId,
 };
 
-use crate::input::{InputMap, Vectors, primitive::InputState, settings::KeyMap};
+use crate::{InputMap, Vectors, primitive::InputState, settings::KeyMap};
 
 const VEC32_ZERO: PhysicalPosition<f32> = PhysicalPosition::new(0., 0.);
 const VEC64_ZERO: PhysicalPosition<f64> = PhysicalPosition::new(0., 0.);
 pub const DOUBLE_CLICK_TIMESPAN: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
-pub struct KeyState {
+pub struct KeyboardState {
     forward: bool,
     backwards: bool,
     left: bool,
@@ -30,7 +30,7 @@ pub struct KeyState {
     last_space_press: Option<Instant>,
 }
 
-impl KeyState {
+impl KeyboardState {
     pub fn vectors(&self) -> Vectors {
         Vectors {
             movement_vector: Vec3::new(

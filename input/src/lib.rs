@@ -2,9 +2,7 @@ use gilrs::Gilrs;
 use glam::{Vec2, Vec3};
 use winit::event::Event;
 
-use crate::input::{
-    error::InputResult, gamepad::GamepadState, keyboard::KeyState, settings::KeyMap,
-};
+use crate::{error::InputResult, gamepad::GamepadState, keyboard::KeyboardState, settings::KeyMap};
 
 mod error;
 mod gamepad;
@@ -12,12 +10,14 @@ mod keyboard;
 mod primitive;
 mod settings;
 
-pub struct InputEventFilter {
-    keyboard_state: KeyState,
+pub struct InputEventCollector {
+    keyboard_state: KeyboardState,
     gamepad_state: GamepadState,
 
     key_map: KeyMap,
     input_map: InputMap,
+
+    gilrs: Gilrs,
 }
 
 #[derive(Default)]
@@ -53,14 +53,16 @@ pub struct InputMap {
     pub space_double_press: bool,
 }
 
-impl InputEventFilter {
+impl InputEventCollector {
     pub fn new() -> InputResult<Self> {
-        Ok(InputEventFilter {
-            keyboard_state: KeyState::default(),
+        Ok(InputEventCollector {
+            keyboard_state: KeyboardState::default(),
             gamepad_state: GamepadState::default(),
 
             key_map: KeyMap::from_file("keymap.json")?,
             input_map: InputMap::default(),
+
+            gilrs: Gilrs::new().expect("Gilrs"),
         })
     }
 
@@ -73,8 +75,9 @@ impl InputEventFilter {
             .process(&self.key_map, &mut self.input_map, event, own_window_id);
     }
 
-    pub fn poll_gamepad(&mut self, gilrs: &mut Gilrs, focused: bool) {
-        self.gamepad_state.poll(gilrs, &mut self.input_map, focused);
+    pub fn poll_gamepad(&mut self, focused: bool) {
+        self.gamepad_state
+            .poll(&mut self.gilrs, &mut self.input_map, focused);
     }
 
     pub fn get(&self, delta_seconds: f32) -> (Vectors, &InputMap) {
@@ -92,7 +95,7 @@ impl InputEventFilter {
     }
 
     pub fn clear_keyboard_input(&mut self) {
-        self.keyboard_state = KeyState::default();
+        self.keyboard_state = KeyboardState::default();
         self.input_map = InputMap::default();
     }
 }
@@ -108,12 +111,13 @@ mod tests {
 
     #[test]
     fn signed_mouse_deltas_accumulate_for_one_frame() {
-        let mut filter = InputEventFilter {
-            keyboard_state: KeyState::default(),
+        let mut filter = InputEventCollector {
+            keyboard_state: KeyboardState::default(),
             gamepad_state: GamepadState::default(),
             key_map: KeyMap::from_file(concat!(env!("CARGO_MANIFEST_DIR"), "/../keymap.json"))
                 .unwrap(),
             input_map: InputMap::default(),
+            gilrs: Gilrs::new().expect("Gilrs"),
         };
         // These IDs are used only to construct and route synthetic events.
         let (window_id, device_id) = unsafe { (WindowId::dummy(), DeviceId::dummy()) };

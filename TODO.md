@@ -76,7 +76,8 @@ Cause:
 	 => no improvement
 - [x] Try fix the config stuff to have two layers and error messages
 - [x] Fix mouse wheel invertion bug
-- [ ] 
+- [ ] Collision Detection Glitches 
+- [ ] Fix the space double click
 - [ ] Design an alternative system to [[Chunk Generation.canvas]]
 - [ ] Try generating the tasks on the fly using a Spin Lock and a dynamic sphere generator
 - [ ] Maybe looking into `tokio` threadpool. 
@@ -88,7 +89,6 @@ Cause:
 
 # Bugs
 - [x] Mousewheel invertion
-- [ ] Collision Detection Glitches 
 - [ ] Solid Map fails at chunk edges 
 - [ ] Look into LOD chunk edges  
   Possible Solution: 

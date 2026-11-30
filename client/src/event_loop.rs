@@ -1,4 +1,3 @@
-use gilrs::Gilrs;
 use winit::{
     dpi::PhysicalSize,
     event::{Event, WindowEvent},
@@ -12,7 +11,7 @@ pub trait EventHandler<'a> {
     fn new(window: &'a winit::window::Window) -> Self;
 
     fn handle_input_event(&mut self, event: &Event<()>, own_window_id: WindowId);
-    fn poll_gamepad(&mut self, gilrs: &mut Gilrs, focused: bool);
+    fn poll_gamepad(&mut self, focused: bool);
 
     fn generate_frame(&mut self, window: &mut Window<'a>, control_flow: &EventLoopWindowTarget<()>);
 
@@ -22,7 +21,6 @@ pub trait EventHandler<'a> {
 }
 
 pub fn make_window<E: EventHandler<'static>>() {
-    let mut gilrs = Gilrs::new().expect("gilrs handle");
     let event_loop = EventLoop::new().unwrap();
     let window = Box::new(
         WindowBuilder::new()
@@ -63,7 +61,7 @@ pub fn make_window<E: EventHandler<'static>>() {
                 }
 
                 WindowEvent::RedrawRequested => {
-                    event_handler.poll_gamepad(&mut gilrs, window.focused());
+                    event_handler.poll_gamepad(window.focused());
                     event_handler.generate_frame(&mut window, control_flow);
                     window.request_redraw();
                 }

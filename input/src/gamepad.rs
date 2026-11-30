@@ -1,7 +1,7 @@
 use gilrs::{Axis, Button, EventType, Gilrs};
 use glam::{Vec2, Vec3};
 
-use crate::input::{InputMap, Vectors};
+use crate::{InputMap, Vectors};
 
 // Express stick look in mouse-delta units per second so it uses the camera sensitivity.
 const LOOK_UNITS_PER_SECOND: f32 = 1200.0;
