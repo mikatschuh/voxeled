@@ -1,7 +1,4 @@
-use std::{
-    collections::{HashMap, VecDeque},
-    mem,
-};
+use std::{collections::HashMap, mem};
 
 use glam::UVec3;
 
@@ -26,17 +23,16 @@ pub struct Chunk {
 pub struct PaletteData {
     palette_index_size: u8, // number of bits needed to represent every palette entry
     type_to_id: HashMap<VoxelType, PaletteID>,
-    free_list: VecDeque<PaletteID>,
+    free_list: Vec<PaletteID>,
 
     max_palette_size: usize,
-    palette: Vec<VoxelType>, // contains palette and blocks or just palette
+    palette: Vec<VoxelType>, // contains the blocks corresponding to PaletteIDs
     palette_rc: Vec<u16>,
 }
 
 impl Chunk {
     pub fn from_buffer(buffer: &[VoxelType; CHUNK_VOLUME]) -> Self {
-        let every_input_voxel = buffer.iter().copied();
-        Self::from_iterator(every_input_voxel)
+        Self::from_iterator(buffer.iter().copied())
     }
 
     fn from_iterator(every_input_voxel: impl Iterator<Item = u16> + Clone) -> Self {
@@ -93,7 +89,7 @@ impl Chunk {
             palette_data: Some(PaletteData {
                 palette_index_size,
                 type_to_id,
-                free_list: VecDeque::new(),
+                free_list: Vec::new(),
                 max_palette_size: 1 << palette_index_size,
                 palette,
                 palette_rc,
@@ -167,7 +163,7 @@ impl Chunk {
                 self.voxel.set(index, *existing_palette_index as u32);
                 p_data.palette_rc[*existing_palette_index as usize] += 1;
 
-                p_data.free_list.push_back(old_palette_index as PaletteID); // create tombstone
+                p_data.free_list.push(old_palette_index as PaletteID); // create tombstone
                 return;
             }
 
@@ -223,7 +219,7 @@ impl Chunk {
             self.voxel.set(index, *existing_palette_index as u32);
             p_data.palette_rc[*existing_palette_index as usize] += 1;
             return;
-        } else if let Some(free_index) = p_data.free_list.pop_front() {
+        } else if let Some(free_index) = p_data.free_list.pop() {
             let free_index_usize = free_index as usize;
             p_data.palette[free_index_usize] = voxel_type; // make new palette entry by reusing old slot
             p_data.palette_rc[free_index_usize] = 1;

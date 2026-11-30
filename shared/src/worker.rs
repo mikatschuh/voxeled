@@ -129,7 +129,7 @@ fn get_z_aligned_collider(data: &DenseChunk) -> BitMap3D {
     for (i, voxel) in data.iter().enumerate() {
         let UVec3 { x, y, z } = idx_to_coord(i);
 
-        let voxel_is_solid_u32 = voxel::is_physically_solid_u32(*voxel);
+        let voxel_is_solid_u32 = (voxel::is_physically_solid_u32(*voxel) as u32) << 31;
 
         if voxel_is_solid_u32 > 0 {
             z_aligned[x as usize][y as usize] |= voxel_is_solid_u32 >> z;

@@ -10,20 +10,12 @@ pub enum VoxelTypes {
     Dirt1,
 }
 
-pub fn is_physically_solid_u32(voxel: VoxelType) -> u32 {
-    if voxel != VoxelTypes::Air as u16 {
-        0b1000_0000_0000_0000_0000_0000_0000_0000
-    } else {
-        0
-    }
+pub fn is_physically_solid_u32(voxel: VoxelType) -> bool {
+    voxel != VoxelTypes::Air as u16
 }
 
-pub fn is_solid_u32(voxel: VoxelType) -> u32 {
-    if voxel != VoxelTypes::Air as u16 {
-        0b1000_0000_0000_0000_0000_0000_0000_0000
-    } else {
-        0
-    }
+pub fn is_solid_u32(voxel: VoxelType) -> bool {
+    voxel != VoxelTypes::Air as u16
 }
 
 #[allow(unused)]

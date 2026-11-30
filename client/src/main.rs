@@ -1,4 +1,5 @@
-use glam::Vec3;
+use gilrs::Gilrs;
+use glam::{Vec2, Vec3};
 use winit::{dpi::PhysicalSize, event::Event, event_loop::EventLoopWindowTarget};
 
 use crate::{
@@ -118,14 +119,13 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
         }
     }
 
-    fn could_handle(
-        &mut self,
-        event: &Event<()>,
-        own_window_id: winit::window::WindowId,
-        keyboard_focus: bool,
-    ) -> bool {
+    fn handle_input_event(&mut self, event: &Event<()>, own_window_id: winit::window::WindowId) {
         self.input_event_filter
-            .could_handle(event, own_window_id, keyboard_focus)
+            .process_input_event(event, own_window_id);
+    }
+
+    fn poll_gamepad(&mut self, gilrs: &mut Gilrs, focused: bool) {
+        self.input_event_filter.poll_gamepad(gilrs, focused);
     }
 
     fn generate_frame(
@@ -149,16 +149,17 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
             None
         };
 
-        let inputs = self.input_event_filter.get();
+        let delta_seconds = self.delta_time.reader().get_f32();
+        let (vectors, input_map) = self.input_event_filter.get(delta_seconds);
 
-        if inputs.pause {
+        if input_map.pause && window.focused() {
             self.paused = !self.paused;
-            window.set_focus(!self.paused);
+            window.set_cursor_captured(window.focused() && !self.paused);
         }
-        if inputs.remesh {
+        if input_map.remesh {
             self.change_mesh = !self.change_mesh;
         }
-        if inputs.toggle_impl {
+        if input_map.toggle_impl {
             self.toggle_impl = !self.toggle_impl;
         }
 
@@ -171,26 +172,26 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
             if !self.paused && window.focused() {
                 let prev_cam_pos = camera.pos();
 
-                if inputs.free_cam {
+                if input_map.free_cam {
                     // camera.toggle_free_cam();
                 }
 
-                if let Some(mouse_motion) = inputs.mouse_motion {
-                    camera.rotate_around_angle(mouse_motion.x as f32, -mouse_motion.y as f32);
+                if vectors.turning_vector != Vec2::ZERO {
+                    camera.rotate_around_angle(vectors.turning_vector.x, -vectors.turning_vector.y);
                 }
 
-                if let Some(scroll) = inputs.mouse_wheel {
-                    camera.update_speed(scroll.y)
+                if vectors.scrolling != 0 {
+                    camera.update_speed(vectors.scrolling);
                 }
 
                 let free_cam = camera.free_cam();
                 let on_ground = false; // !free_cam && collision::is_on_ground(server, camera.pos());
 
-                let input_vector = inputs.input_vector();
+                let input_vector = vectors.movement_vector;
                 camera.add_input(input_vector);
                 if !free_cam {
                     camera.add_acc(Vec3::new(0.0, GRAVITY, 0.0));
-                    if inputs.space.just_pressed() && on_ground {
+                    if input_map.jump && on_ground {
                         camera.add_acc(Vec3::new(0.0, -WALK_JUMP_SPEED, 0.0));
                     }
                 }
@@ -200,7 +201,7 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
                     camera.advance_pos(|_start_pos, intended_pos| intended_pos);
                 }
 
-                if inputs.status {
+                if input_map.status {
                     let dt = camera.delta_time();
                     let fps = if dt.is_finite() && dt > 0.0 {
                         1.0 / dt
@@ -256,7 +257,7 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
 
         self.gpu.draw(frustum, control_flow);
 
-        self.input_event_filter.frame_done();
+        self.input_event_filter.end_frame();
         self.frames_drawn += 1;
     }
 
@@ -264,8 +265,11 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
         self.gpu.reconfigure();
     }
 
-    fn set_window_focus(&mut self, focused: bool) {
-        self.paused = !focused
+    fn window_focus_changed(&mut self, window: &Window<'static>) {
+        window.set_cursor_captured(window.focused() && !self.paused);
+        if !window.focused() {
+            self.input_event_filter.clear_keyboard_input();
+        }
     }
 
     fn resize_window(&mut self, new_size: PhysicalSize<u32>) {

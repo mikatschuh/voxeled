@@ -113,8 +113,8 @@ impl CamController {
         self.body.constrain(contrain);
     }
 
-    pub fn update_speed(&mut self, change: f32) {
-        self.speed *= (self.config.acc_change_sensitivity * change).exp();
+    pub fn update_speed(&mut self, change: i32) {
+        self.speed *= (self.config.acc_change_sensitivity * change as f32).exp();
 
         self.speed = self.speed.clamp(
             self.config.standart_speed / self.config.max_speed,

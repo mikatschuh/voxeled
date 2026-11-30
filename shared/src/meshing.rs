@@ -18,7 +18,7 @@ pub fn get_axis_aligned_solid_maps(data: &DenseChunk) -> [BitMap3D; 3] {
     for (i, voxel) in data.iter().enumerate() {
         let UVec3 { x, y, z } = idx_to_coord(i);
 
-        let voxel_is_solid_u32 = voxel::is_solid_u32(*voxel);
+        let voxel_is_solid_u32 = (voxel::is_solid_u32(*voxel) as u32) << 31;
 
         if voxel_is_solid_u32 > 0 {
             x_aligned[y as usize][z as usize] |= voxel_is_solid_u32 >> x;

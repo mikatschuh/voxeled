@@ -3,7 +3,7 @@ use winit::{
     window::{self, WindowId},
 };
 
-/// Ein Wrapper für das winit::window::Window, welches das fokussieren und ändern des GrabMode kapselt.
+/// A window wrapper that tracks OS focus and controls cursor capture.
 pub struct Window<'a> {
     pub(super) window: &'a window::Window,
     focused: bool,
@@ -12,47 +12,34 @@ pub struct Window<'a> {
     pub aspect_ratio: f32,
 }
 impl<'a> Window<'a> {
-    /// Erzeugt eine Window - Instanz wobei der GrabMode an focused anpasst
-    /// damit der Zustand der Variable und des Windows konsistent bleibt.
-    pub fn from(window: &'a window::Window, focused: bool) -> Window<'a> {
-        if focused {
-            window.set_cursor_visible(false);
-            window
-                .set_cursor_grab(window::CursorGrabMode::Locked)
-                .unwrap();
-        } else {
-            window.set_cursor_visible(true);
-            window
-                .set_cursor_grab(window::CursorGrabMode::None)
-                .unwrap();
-        }
+    pub fn from(window: &'a window::Window) -> Window<'a> {
         let size = window.inner_size();
-        Self {
-            focused,
+        let window = Self {
+            focused: window.has_focus(),
             size,
             aspect_ratio: size.width as f32 / size.height as f32,
             window,
-        }
+        };
+        window.set_cursor_captured(window.focused);
+        window
     }
 
     pub fn focused(&self) -> bool {
         self.focused
     }
 
-    /// Eine Methode die den Focus verstellt
     pub fn set_focus(&mut self, focused: bool) {
-        if focused {
-            self.window.set_cursor_visible(false);
-            self.window
-                .set_cursor_grab(window::CursorGrabMode::Locked)
-                .unwrap();
-        } else {
-            self.window.set_cursor_visible(true);
-            self.window
-                .set_cursor_grab(window::CursorGrabMode::None)
-                .unwrap();
-        }
         self.focused = focused;
+    }
+
+    pub fn set_cursor_captured(&self, captured: bool) {
+        let mode = if captured {
+            window::CursorGrabMode::Locked
+        } else {
+            window::CursorGrabMode::None
+        };
+        self.window.set_cursor_grab(mode).unwrap();
+        self.window.set_cursor_visible(!captured);
     }
 
     /// Setzt die Fenstergröße auf einen neuen Wert.
