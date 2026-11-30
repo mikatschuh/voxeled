@@ -6,7 +6,7 @@ pub(super) fn make_shader() -> wgpu::ShaderModuleDescriptor<'static> {
     wgpu::ShaderModuleDescriptor {
         label: None,
         source: wgpu::ShaderSource::Wgsl(
-            (collect_shader(std::path::PathBuf::from("./src"))
+            (collect_shader(std::path::PathBuf::from("./shader"))
                 + &format!(
                     "const RENDER_DISTANCE: f32 = {:.3};",
                     crate::RENDER_DISTANCE
