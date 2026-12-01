@@ -1,0 +1,55 @@
+use glam::{IVec3, Vec3};
+
+use crate::block;
+
+const PLAYER_HALF_EXTENTS: Vec3 = Vec3::new(0.3, 0.9, 0.3);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Aabb {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl Aabb {
+    pub fn player(pos: Vec3) -> Self {
+        Self {
+            min: pos - PLAYER_HALF_EXTENTS,
+            max: pos + PLAYER_HALF_EXTENTS,
+        }
+    }
+
+    pub fn new(pos: Vec3, half_extends: Vec3) -> Self {
+        Self {
+            min: pos - half_extends,
+            max: pos + half_extends,
+        }
+    }
+
+    pub fn player_pos(&self) -> Vec3 {
+        self.min + PLAYER_HALF_EXTENTS
+    }
+
+    pub fn step(&mut self, delta: Vec3) {
+        self.min += delta;
+        self.max += delta;
+    }
+
+    pub fn step_x(&mut self, delta: f32) {
+        self.min.x += delta;
+        self.max.x += delta;
+    }
+
+    pub fn step_y(&mut self, delta: f32) {
+        self.min.y += delta;
+        self.max.y += delta;
+    }
+
+    pub fn step_z(&mut self, delta: f32) {
+        self.min.z += delta;
+        self.max.z += delta;
+    }
+
+    pub(super) fn corners_blocked(&self) -> (IVec3, IVec3) {
+        (block(self.min), block(self.max))
+    }
+}

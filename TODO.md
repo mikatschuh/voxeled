@@ -76,7 +76,8 @@ Cause:
 	 => no improvement
 - [x] Try fix the config stuff to have two layers and error messages
 - [x] Fix mouse wheel invertion bug
-- [ ] Collision Detection Glitches 
+- [x] Collision Detection Glitches
+- [ ] Fix the world gen mess 
 - [ ] Fix the space double click
 - [ ] Design an alternative system to [[Chunk Generation.canvas]]
 - [ ] Try generating the tasks on the fly using a Spin Lock and a dynamic sphere generator
@@ -90,7 +91,7 @@ Cause:
 # Bugs
 - [x] Mousewheel invertion
 - [ ] Solid Map fails at chunk edges 
-- [ ] Look into LOD chunk edges  
+- [ ] Look into LOD chunk edges
   Possible Solution: 
   - Make blocks that are not fully filled out in the lower layers not solid 
   - Some kind of LOD layer overarching solid map

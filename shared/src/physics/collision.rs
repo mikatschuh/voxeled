@@ -1,11 +1,20 @@
+use std::{array, collections::HashMap};
+
 use glam::{IVec3, Vec3};
 
-use crate::block;
+use crate::{
+    block,
+    chunk::{CHUNK_SIZE, ChunkID},
+    meshing::BitMap3D,
+    physics::Aabb,
+};
+
+const EPSILON: f32 = 0.00001;
 
 pub trait Voxel {
     fn solid_at(&self, pos: IVec3) -> bool;
 
-    fn check_volume_for_collision(&self, (start_corner, end_corner): (IVec3, IVec3)) -> bool {
+    fn volume_collides(&self, (start_corner, end_corner): (IVec3, IVec3)) -> bool {
         (start_corner.x..=end_corner.x)
             .flat_map(move |x| {
                 (start_corner.y..=end_corner.y)
@@ -15,251 +24,106 @@ pub trait Voxel {
     }
 }
 
-const PLAYER_HALF_EXTENTS: Vec3 = Vec3::new(0.3, 0.9, 0.3);
+impl Voxel for HashMap<ChunkID, BitMap3D> {
+    fn solid_at(&self, pos: IVec3) -> bool {
+        let chunk_size = CHUNK_SIZE as i32;
+        let coords = pos.to_array();
+        let chunk_pos = IVec3::from_array(coords.map(|axis| axis.div_euclid(chunk_size)));
+        let [x, y, z] = coords.map(|axis| axis.rem_euclid(chunk_size) as usize);
 
-const EPSILON: f32 = 0.00001;
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Aabb {
-    min: Vec3,
-    max: Vec3,
+        self.get(&ChunkID::new(0, chunk_pos))
+            .is_some_and(|bitmap| bitmap[x][y] & (1_u32 << (31 - z)) != 0)
+    }
 }
 
 impl Aabb {
-    pub fn player(pos: Vec3) -> Self {
-        Self {
-            min: pos - PLAYER_HALF_EXTENTS,
-            max: pos + PLAYER_HALF_EXTENTS,
-        }
-    }
-
-    pub fn new(pos: Vec3, half_extends: Vec3) -> Self {
-        Self {
-            min: pos - half_extends,
-            max: pos + half_extends,
-        }
-    }
-
-    pub fn player_pos(&self) -> Vec3 {
-        self.min + PLAYER_HALF_EXTENTS
-    }
-
-    pub fn step(&mut self, delta: Vec3) {
-        self.min += delta;
-        self.max += delta;
-    }
-
-    pub fn step_x(&mut self, delta: f32) {
-        self.min.x += delta;
-        self.max.x += delta;
-    }
-
-    pub fn step_y(&mut self, delta: f32) {
-        self.min.y += delta;
-        self.max.y += delta;
-    }
-
-    pub fn step_z(&mut self, delta: f32) {
-        self.min.z += delta;
-        self.max.z += delta;
-    }
-
-    fn corners_blocked(&self) -> (IVec3, IVec3) {
-        (block(self.min), block(self.max))
-    }
-
-    pub fn sweep_through_voxel(
-        &mut self,
-        voxel: &impl Voxel,
-        mut delta: Vec3,
-        material_coef: f32,
-    ) -> Vec3 {
-        if voxel.check_volume_for_collision(self.corners_blocked()) {
-            return self.player_pos() + delta;
+    pub fn sweepy_collision(&mut self, voxel: &impl Voxel, mut delta: Vec3, material_coef: f32) {
+        // The maximum face is exclusive, so touching a voxel does not count as overlap.
+        if voxel.volume_collides((block(self.min), self.max.ceil().as_ivec3() - IVec3::ONE)) {
+            self.step(delta);
+            return;
         }
 
-        loop {
-            let max_element = delta.abs().max_element();
-            let step = if max_element > 1. {
-                delta / max_element
-            } else if max_element < EPSILON {
-                return self.player_pos();
-            } else {
-                delta
-            };
-
-            let x_positive = step.x.is_sign_positive();
-            let y_positive = step.y.is_sign_positive();
-            let z_positive = step.z.is_sign_positive();
-
-            // create check on x axis
-            let x = if x_positive { self.max } else { self.min }.x;
-            let x_space = 1. - x.abs().fract() - EPSILON;
-            let x_check = if x_space < step.x.abs() {
-                let check_x = x + step.x.signum();
-                Some((
-                    block(Vec3::new(check_x, self.min.y, self.min.z)),
-                    block(Vec3::new(check_x, self.max.y, self.max.z)),
-                ))
-            } else {
-                None
-            };
-
-            // create check on y axis
-            let y = if y_positive { self.max } else { self.min }.y;
-            let y_space = 1. - y.abs().fract() - EPSILON;
-            let y_check = if y_space < step.y.abs() {
-                let check_y = y + step.y.signum();
-                Some((
-                    block(Vec3::new(self.min.x, check_y, self.min.z)),
-                    block(Vec3::new(self.max.x, check_y, self.max.z)),
-                ))
-            } else {
-                None
-            };
-
-            // create check on z axis
-            let z = if z_positive { self.max } else { self.min }.z;
-            let z_space = 1. - z.abs().fract() - EPSILON;
-            let z_check = if z_space < step.z.abs() {
-                let check_z = z + step.z.signum();
-                Some((
-                    block(Vec3::new(self.min.x, self.min.y, check_z)),
-                    block(Vec3::new(self.max.x, self.max.y, check_z)),
-                ))
-            } else {
-                None
-            };
-
-            if x_check.is_some_and(|check| voxel.check_volume_for_collision(check)) {
-                let remainder = step.x.signum() * x_space;
-
-                delta.x -= remainder;
-                self.step_x(remainder);
-                delta.x *= -material_coef;
-            } else {
-                delta.x -= step.x;
-                self.step_x(step.x);
+        let mut next_boundary: [f32; 3] =
+            array::from_fn(|axis| self.leading_boundary(axis, delta[axis]));
+        while delta.abs().max_element() > EPSILON {
+            let time_to_boundary: [f32; 3] = array::from_fn(|axis| {
+                let movement = delta[axis];
+                if movement == 0.0 {
+                    return f32::INFINITY;
+                }
+                let face = if movement > 0.0 { self.max } else { self.min }[axis];
+                ((next_boundary[axis] - face) / movement).max(0.0)
+            });
+            let time = time_to_boundary[0]
+                .min(time_to_boundary[1])
+                .min(time_to_boundary[2]);
+            if time > 1.0 {
+                self.step(delta);
+                return;
             }
 
-            if y_check.is_some_and(|check| voxel.check_volume_for_collision(check)) {
-                let remainder = step.y.signum() * y_space;
-
-                delta.y -= remainder;
-                self.step_y(remainder);
-                delta.y *= -material_coef;
-            } else {
-                delta.y -= step.y;
-                self.step_y(step.y);
+            let crossing = time_to_boundary.map(|axis_time| axis_time == time);
+            let mut step = delta * time;
+            for axis in 0..3 {
+                if crossing[axis] {
+                    let face = if delta[axis] > 0.0 {
+                        self.max
+                    } else {
+                        self.min
+                    }[axis];
+                    step[axis] = next_boundary[axis] - face;
+                }
+            }
+            self.step(step);
+            if time == 1.0 {
+                return;
             }
 
-            if z_check.is_some_and(|check| voxel.check_volume_for_collision(check)) {
-                let remainder = step.z.signum() * z_space;
+            // Include the entered layer on each crossing axis so diagonal motion
+            // also checks voxels entered through an edge or corner.
+            let mut min_block = block(self.min);
+            let mut max_block = self.max.ceil().as_ivec3() - IVec3::ONE;
+            for axis in 0..3 {
+                if crossing[axis] {
+                    let boundary = next_boundary[axis] as i32;
+                    if delta[axis] > 0.0 {
+                        max_block[axis] = boundary;
+                    } else {
+                        min_block[axis] = boundary - 1;
+                    }
+                }
+            }
 
-                delta.z -= remainder;
-                self.step_z(remainder);
-                delta.z *= -material_coef;
-            } else {
-                delta.z -= step.z;
-                self.step_z(step.z);
+            delta *= 1.0 - time;
+            for axis in 0..3 {
+                if !crossing[axis] {
+                    continue;
+                }
+
+                let entered = if delta[axis] > 0.0 {
+                    max_block[axis]
+                } else {
+                    min_block[axis]
+                };
+                let (mut slab_min, mut slab_max) = (min_block, max_block);
+                slab_min[axis] = entered;
+                slab_max[axis] = entered;
+                if voxel.volume_collides((slab_min, slab_max)) {
+                    delta[axis] *= -material_coef;
+                    next_boundary[axis] = self.leading_boundary(axis, delta[axis]);
+                } else {
+                    next_boundary[axis] += delta[axis].signum();
+                }
             }
         }
     }
 
-    pub fn sweep_through_voxel_and_collide_per_axis(
-        &mut self,
-        voxel: &impl Voxel,
-        mut delta: Vec3,
-        material_coef: f32,
-    ) -> Vec3 {
-        loop {
-            let max_element = delta.abs().max_element();
-            let step = if max_element > 1. {
-                delta / max_element
-            } else if max_element < EPSILON {
-                return self.player_pos();
-            } else {
-                delta
-            };
-
-            let x_positive = step.x.is_sign_positive();
-            let y_positive = step.y.is_sign_positive();
-            let z_positive = step.z.is_sign_positive();
-
-            // create check on x axis
-            let x = if x_positive { self.max } else { self.min }.x;
-            let x_space = 1. - x.abs().fract() - EPSILON;
-            let x_check = if x_space < step.x.abs() {
-                let check_x = x + step.x.signum();
-                Some((
-                    block(Vec3::new(check_x, self.min.y, self.min.z)),
-                    block(Vec3::new(check_x, self.max.y, self.max.z)),
-                ))
-            } else {
-                None
-            };
-
-            // process movement
-            if x_check.is_some_and(|check| voxel.check_volume_for_collision(check)) {
-                let remainder = step.x.signum() * x_space;
-
-                delta.x -= remainder;
-                self.step_x(remainder);
-                delta.x *= -material_coef;
-            } else {
-                delta.x -= step.x;
-                self.step_x(step.x);
-            }
-
-            // create check on y axis
-            let y = if y_positive { self.max } else { self.min }.y;
-            let y_space = 1. - y.abs().fract() - EPSILON;
-            let y_check = if y_space < step.y.abs() {
-                let check_y = y + step.y.signum();
-                Some((
-                    block(Vec3::new(self.min.x, check_y, self.min.z)),
-                    block(Vec3::new(self.max.x, check_y, self.max.z)),
-                ))
-            } else {
-                None
-            };
-
-            // process movement
-            if y_check.is_some_and(|check| voxel.check_volume_for_collision(check)) {
-                let remainder = step.y.signum() * y_space;
-
-                delta.y -= remainder;
-                self.step_y(remainder);
-                delta.y *= -material_coef;
-            } else {
-                delta.y -= step.y;
-                self.step_y(step.y);
-            }
-
-            // create check on z axis
-            let z = if z_positive { self.max } else { self.min }.z;
-            let z_space = 1. - z.abs().fract() - EPSILON;
-            let z_check = if z_space < step.z.abs() {
-                let check_z = z + step.z.signum();
-                Some((
-                    block(Vec3::new(self.min.x, self.min.y, check_z)),
-                    block(Vec3::new(self.max.x, self.max.y, check_z)),
-                ))
-            } else {
-                None
-            };
-
-            // process movement
-            if z_check.is_some_and(|check| voxel.check_volume_for_collision(check)) {
-                let remainder = step.z.signum() * z_space;
-
-                delta.z -= remainder;
-                self.step_z(remainder);
-                delta.z *= -material_coef;
-            } else {
-                delta.z -= step.z;
-                self.step_z(step.z);
-            }
+    fn leading_boundary(&self, axis: usize, movement: f32) -> f32 {
+        if movement > 0.0 {
+            self.max[axis].ceil()
+        } else {
+            self.min[axis].floor()
         }
     }
 }
@@ -267,9 +131,52 @@ impl Aabb {
 #[allow(unused)]
 #[cfg(test)]
 mod test {
-    use glam::IVec3;
+    use std::collections::HashMap;
 
-    use crate::physics::Voxel;
+    use glam::{IVec3, Vec3};
+
+    use crate::{
+        chunk::ChunkID,
+        physics::{Aabb, Voxel},
+    };
+
+    #[test]
+    fn collider_reads_bits_across_negative_chunk_boundaries() {
+        let mut negative_chunk = [[0_u32; 32]; 32];
+        negative_chunk[31][2] = 1;
+        let mut positive_chunk = [[0_u32; 32]; 32];
+        positive_chunk[31][2] = 1 << 31;
+        let collider = HashMap::from([
+            (ChunkID::new(0, IVec3::new(-1, 0, -1)), negative_chunk),
+            (ChunkID::new(0, IVec3::new(-1, 0, 0)), positive_chunk),
+        ]);
+
+        assert!(collider.solid_at(IVec3::new(-1, 2, -1)));
+        assert!(collider.solid_at(IVec3::new(-1, 2, 0)));
+        assert!(!collider.solid_at(IVec3::new(-1, 2, 1)));
+        assert!(!collider.solid_at(IVec3::new(0, 2, 0)));
+    }
+
+    #[test]
+    fn sweepy_stops_at_the_first_wall_in_both_directions() {
+        let wall = SingleSolid(IVec3::ZERO);
+        for axis in 0..3 {
+            for direction in [-1.0, 1.0] {
+                let mut start = Vec3::splat(0.5);
+                start[axis] -= 2.0 * direction;
+                let mut movement = Vec3::ZERO;
+                movement[axis] = 4.0 * direction;
+                let mut player = Aabb::player(start);
+                player.sweepy_collision(&wall, movement, 0.0);
+                if direction > 0.0 {
+                    assert_eq!(player.max[axis], 0.0, "axis {axis}");
+                } else {
+                    assert_eq!(player.min[axis], 1.0, "axis {axis}");
+                }
+                assert!(!wall.solid_at(crate::block(player.player_pos())));
+            }
+        }
+    }
 
     struct SingleSolid(IVec3);
 

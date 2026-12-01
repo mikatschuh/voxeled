@@ -9,7 +9,7 @@ use crate::{
 };
 use voxine::{
     ComposableGenerator, DeltaTimeMeter, Frustum, Gen2D, Gen3D, Noise,
-    cam_controller::CamController,
+    cam_controller::CamController, physics::Aabb,
 };
 
 mod config;
@@ -184,8 +184,7 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
                 let free_cam = camera.free_cam();
                 let on_ground = false; // !free_cam && collision::is_on_ground(server, camera.pos());
 
-                let input_vector = vectors.movement_vector;
-                camera.add_input(input_vector);
+                camera.add_input(vectors.movement_vector);
                 if !free_cam {
                     camera.add_acc(Vec3::new(0.0, GRAVITY, 0.0));
                     if input_map.jump && on_ground {
@@ -195,7 +194,12 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
 
                 let dt = camera.delta_time();
                 if dt.is_finite() && dt > 0.0 {
-                    camera.advance_pos(|_start_pos, intended_pos| intended_pos);
+                    let voxels = self.engine_channel.voxel_collider.read();
+                    camera.advance_pos(|start, end| {
+                        let mut aabb = Aabb::player(start);
+                        aabb.sweepy_collision(&*voxels, end - start, 0.01);
+                        aabb.player_pos()
+                    });
                 }
 
                 if input_map.status {
