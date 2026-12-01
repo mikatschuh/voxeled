@@ -1,15 +1,15 @@
 use std::{array, collections::HashMap};
 
-use glam::{IVec3, Vec3};
+use glam::{BVec3, IVec3, Vec3};
 
 use crate::{
-    block,
+    block, block_axis,
     chunk::{CHUNK_SIZE, ChunkID},
     meshing::BitMap3D,
     physics::Aabb,
 };
 
-const EPSILON: f32 = 0.00001;
+pub(super) const EPSILON: f32 = 0.00001;
 
 pub trait Voxel {
     fn solid_at(&self, pos: IVec3) -> bool;
@@ -37,16 +37,35 @@ impl Voxel for HashMap<ChunkID, BitMap3D> {
 }
 
 impl Aabb {
-    pub fn sweepy_collision(&mut self, voxel: &impl Voxel, mut delta: Vec3, material_coef: f32) {
+    pub fn is_on_ground(&self, voxel: &impl Voxel) -> bool {
+        let ground_y = block_axis(self.min.y);
+        if (ground_y as f32 - self.min.y).abs() > EPSILON {
+            return false;
+        }
+
+        let mut blocked = self.blocks();
+        blocked.0.y -= 1;
+        blocked.1.y = blocked.0.y;
+        voxel.volume_collides(blocked)
+    }
+
+    /// Moves the box and reports the axes where the sweep hit a solid voxel.
+    pub fn sweepy_collision(
+        &mut self,
+        voxel: &impl Voxel,
+        mut delta: Vec3,
+        material_coef: f32,
+    ) -> BVec3 {
+        let mut blocked = [false; 3];
         // The maximum face is exclusive, so touching a voxel does not count as overlap.
         if voxel.volume_collides((block(self.min), self.max.ceil().as_ivec3() - IVec3::ONE)) {
             self.step(delta);
-            return;
+            return BVec3::FALSE;
         }
 
         let mut next_boundary: [f32; 3] =
             array::from_fn(|axis| self.leading_boundary(axis, delta[axis]));
-        while delta.abs().max_element() > EPSILON {
+        while delta != Vec3::ZERO {
             let time_to_boundary: [f32; 3] = array::from_fn(|axis| {
                 let movement = delta[axis];
                 if movement == 0.0 {
@@ -60,7 +79,7 @@ impl Aabb {
                 .min(time_to_boundary[2]);
             if time > 1.0 {
                 self.step(delta);
-                return;
+                break;
             }
 
             let crossing = time_to_boundary.map(|axis_time| axis_time == time);
@@ -77,7 +96,7 @@ impl Aabb {
             }
             self.step(step);
             if time == 1.0 {
-                return;
+                break;
             }
 
             // Include the entered layer on each crossing axis so diagonal motion
@@ -110,13 +129,19 @@ impl Aabb {
                 slab_min[axis] = entered;
                 slab_max[axis] = entered;
                 if voxel.volume_collides((slab_min, slab_max)) {
+                    blocked[axis] = true;
                     delta[axis] *= -material_coef;
+                    if delta[axis].abs() <= EPSILON {
+                        delta[axis] = 0.0;
+                    }
                     next_boundary[axis] = self.leading_boundary(axis, delta[axis]);
                 } else {
                     next_boundary[axis] += delta[axis].signum();
                 }
             }
         }
+        let [x, y, z] = blocked;
+        BVec3::new(x, y, z)
     }
 
     fn leading_boundary(&self, axis: usize, movement: f32) -> f32 {
@@ -133,7 +158,7 @@ impl Aabb {
 mod test {
     use std::collections::HashMap;
 
-    use glam::{IVec3, Vec3};
+    use glam::{BVec3, IVec3, Vec3};
 
     use crate::{
         chunk::ChunkID,
@@ -155,6 +180,18 @@ mod test {
         assert!(collider.solid_at(IVec3::new(-1, 2, 0)));
         assert!(!collider.solid_at(IVec3::new(-1, 2, 1)));
         assert!(!collider.solid_at(IVec3::new(0, 2, 0)));
+    }
+
+    #[test]
+    fn sweep_detects_small_downward_steps_at_the_floor() {
+        for height in [0, 8] {
+            let ground = SingleSolid(IVec3::new(0, height - 1, 0));
+            let mut player = Aabb::player(Vec3::new(0.5, height as f32 + 0.9, 0.5));
+            let blocked =
+                player.sweepy_collision(&ground, Vec3::NEG_Y * (super::EPSILON / 2.0), 0.0);
+            assert_eq!(blocked, BVec3::new(false, true, false));
+            assert_eq!(player.min.y, height as f32);
+        }
     }
 
     #[test]

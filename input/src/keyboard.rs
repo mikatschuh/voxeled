@@ -26,11 +26,30 @@ pub struct KeyboardState {
     mouse_motion: Option<PhysicalPosition<f64>>,
     mouse_wheel: Option<PhysicalPosition<f32>>,
 
-    space: InputState,
-    last_space_press: Option<Instant>,
+    jump: InputState,
+    last_jump_press: Option<Instant>,
 }
 
 impl KeyboardState {
+    fn update_jump(&mut self, input_map: &mut InputMap, pressed: bool, repeat: bool, now: Instant) {
+        if !pressed {
+            self.jump.release();
+        } else if !repeat && !self.jump.pressed() {
+            self.jump.press();
+            input_map.jump = true;
+
+            if self
+                .last_jump_press
+                .is_some_and(|last| now.duration_since(last) <= DOUBLE_CLICK_TIMESPAN)
+            {
+                input_map.free_cam = true;
+                self.last_jump_press = None;
+            } else {
+                self.last_jump_press = Some(now);
+            }
+        }
+    }
+
     pub fn vectors(&self) -> Vectors {
         Vectors {
             movement_vector: Vec3::new(
@@ -93,12 +112,20 @@ impl KeyboardState {
                     ))
                 }
 
-                WindowEvent::KeyboardInput { event, .. } => {
+                WindowEvent::KeyboardInput {
+                    event,
+                    is_synthetic,
+                    ..
+                } => {
                     let key_code = match event.physical_key {
                         PhysicalKey::Code(key_code) => key_code,
                         _ => return,
                     };
                     let is_pressed = event.state.is_pressed();
+
+                    if key_code == key_map.up && !is_synthetic {
+                        self.update_jump(input_map, is_pressed, event.repeat, Instant::now());
+                    }
 
                     match key_code {
                         KeyCode::Escape if is_pressed && !event.repeat => {
@@ -125,18 +152,6 @@ impl KeyboardState {
                             return;
                         }
 
-                        KeyCode::Space if !is_pressed => {
-                            self.space.release();
-                        }
-
-                        KeyCode::Space => {
-                            if self.space.released_for(0.0..0.5) {
-                                input_map.free_cam = true;
-                                println!("space double pressed!")
-                            }
-
-                            self.space.press();
-                        }
                         _ => {}
                     }
 
@@ -150,7 +165,7 @@ impl KeyboardState {
                         _ => return,
                     };
 
-                    *movement_key = is_pressed
+                    *movement_key = is_pressed;
                 }
                 _ => {}
             },
@@ -161,6 +176,60 @@ impl KeyboardState {
     pub(super) fn end_frame(&mut self) {
         self.mouse_motion = None;
         self.mouse_wheel = None;
-        self.space.frame_done();
+        self.jump.frame_done();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jump_press_pairs_require_a_release_and_do_not_overlap() {
+        let mut keyboard = KeyboardState::default();
+        let mut actions = InputMap::default();
+        let start = Instant::now();
+
+        keyboard.update_jump(&mut actions, false, false, start);
+        keyboard.update_jump(&mut actions, true, true, start);
+        assert!(!actions.jump);
+        assert!(!actions.free_cam);
+
+        keyboard.update_jump(&mut actions, true, false, start);
+        assert!(actions.jump);
+        assert!(!actions.free_cam);
+        keyboard.end_frame();
+        actions = InputMap::default();
+
+        let second = start + DOUBLE_CLICK_TIMESPAN;
+        keyboard.update_jump(&mut actions, true, true, second);
+        keyboard.update_jump(&mut actions, true, false, second);
+        assert!(!actions.jump);
+        assert!(!actions.free_cam);
+
+        keyboard.update_jump(&mut actions, false, false, second);
+        keyboard.update_jump(&mut actions, true, false, second);
+        assert!(actions.jump);
+        assert!(actions.free_cam);
+
+        actions = InputMap::default();
+        keyboard.update_jump(&mut actions, false, false, second);
+        keyboard.update_jump(&mut actions, true, false, second);
+        assert!(actions.jump);
+        assert!(!actions.free_cam);
+    }
+
+    #[test]
+    fn holding_jump_past_the_press_window_does_not_count_as_a_double_press() {
+        let mut keyboard = KeyboardState::default();
+        let start = Instant::now();
+        keyboard.update_jump(&mut InputMap::default(), true, false, start);
+
+        let later = start + DOUBLE_CLICK_TIMESPAN + Duration::from_millis(1);
+        let mut actions = InputMap::default();
+        keyboard.update_jump(&mut actions, false, false, later);
+        keyboard.update_jump(&mut actions, true, false, later);
+        assert!(actions.jump);
+        assert!(!actions.free_cam);
     }
 }

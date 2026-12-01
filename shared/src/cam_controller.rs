@@ -1,6 +1,6 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use glam::Vec3;
+use glam::{BVec3, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{DeltaTime, physics::TCBody};
@@ -88,29 +88,38 @@ impl CamController {
     /// Bewegt die Kamera in eine Richtung relativ zur Richtung in die die Kamera zeigt.
     pub fn add_input(&mut self, input_vector: Vec3) {
         let (yaw_sin, yaw_cos) = self.yaw.sin_cos();
-        let forward = self.dir;
+        let forward = if self.free_cam {
+            self.dir
+        } else {
+            Vec3::new(yaw_cos, 0.0, yaw_sin)
+        };
         let right = (Vec3::new(-yaw_sin, 0.0, yaw_cos) * self.control_sign()).normalize();
-        let impuls = forward * input_vector.x * self.speed
-            + right * input_vector.z * self.speed
-            + self.up * input_vector.y * self.speed;
-
-        self.pending_acc = impuls;
+        let acceleration = self.speed * 0.5;
+        self.pending_acc = (forward * input_vector.x + right * input_vector.z) * acceleration;
+        if self.free_cam {
+            self.pending_acc += self.up * input_vector.y * acceleration;
+        }
     }
 
     pub fn add_acc(&mut self, acc: Vec3) {
-        self.pending_acc = acc;
+        self.pending_acc += acc;
     }
 
-    /// Takes a function which takes the current and the next position and returns the resolved position.
-    pub fn advance_pos(&mut self, contrain: impl FnMut(Vec3, Vec3) -> Vec3) {
-        self.body.step(self.delta_time(), self.config.friction);
+    /// Queues a one-time velocity change in world units per second.
+    pub fn add_impulse(&mut self, delta_velocity: Vec3) {
+        self.body.add_impulse(delta_velocity);
+    }
 
+    /// Resolves the proposed position and clears velocity on axes blocked by collision.
+    pub fn advance_pos(&mut self, resolve: impl FnOnce(Vec3, Vec3) -> (Vec3, BVec3)) {
         let dt = self.delta_time();
-
+        let drag = (-self.config.friction * dt).exp();
+        let mut damping = Vec3::splat(drag);
+        if !self.free_cam {
+            damping.y = 1.0;
+        }
         self.body
-            .constrain(|_, next_pos| next_pos + self.pending_acc * dt / 2. * dt);
-
-        self.body.constrain(contrain);
+            .step(dt, damping, std::mem::take(&mut self.pending_acc), resolve);
     }
 
     pub fn update_speed(&mut self, change: i32) {

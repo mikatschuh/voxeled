@@ -22,7 +22,7 @@ mod playground;
 
 const RENDER_DISTANCE: f32 = 200. / 32.;
 const GRAVITY: f32 = 9.81;
-const WALK_JUMP_SPEED: f32 = 5000.;
+const WALK_JUMP_SPEED: f32 = 5.;
 
 fn main() {
     env_logger::init(); // this logs error messages
@@ -170,7 +170,7 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
                 let prev_cam_pos = camera.pos();
 
                 if input_map.free_cam {
-                    // camera.toggle_free_cam();
+                    camera.toggle_free_cam();
                 }
 
                 if vectors.turning_vector != Vec2::ZERO {
@@ -181,24 +181,21 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
                     camera.update_speed(vectors.scrolling);
                 }
 
-                let free_cam = camera.free_cam();
-                let on_ground = false; // !free_cam && collision::is_on_ground(server, camera.pos());
-
-                camera.add_input(vectors.movement_vector);
-                if !free_cam {
-                    camera.add_acc(Vec3::new(0.0, GRAVITY, 0.0));
-                    if input_map.jump && on_ground {
-                        camera.add_acc(Vec3::new(0.0, -WALK_JUMP_SPEED, 0.0));
-                    }
-                }
-
                 let dt = camera.delta_time();
                 if dt.is_finite() && dt > 0.0 {
                     let voxels = self.engine_channel.voxel_collider.read();
+                    camera.add_input(vectors.movement_vector);
+                    if !camera.free_cam() {
+                        camera.add_acc(Vec3::NEG_Y * GRAVITY);
+                        if input_map.jump && Aabb::player(camera.pos()).is_on_ground(&*voxels) {
+                            dbg!("jumped");
+                            camera.add_impulse(Vec3::Y * WALK_JUMP_SPEED);
+                        }
+                    }
                     camera.advance_pos(|start, end| {
                         let mut aabb = Aabb::player(start);
-                        aabb.sweepy_collision(&*voxels, end - start, 0.01);
-                        aabb.player_pos()
+                        let blocked = aabb.sweepy_collision(&*voxels, end - start, 0.01);
+                        (aabb.player_pos(), blocked)
                     });
                 }
 
