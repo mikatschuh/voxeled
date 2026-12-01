@@ -11,7 +11,7 @@ pub mod generators;
 
 pub type Seed = u64;
 pub trait Generator: Clone + Send + Sync + 'static {
-    fn generate(&self, chunk_id: ChunkID) -> DenseChunk;
+    fn generate(&self, chunk_id: ChunkID) -> (DenseChunk, bool);
 }
 
 #[derive(Debug, Clone)]
@@ -64,7 +64,7 @@ pub struct ComposableGenerator {
 }
 
 impl Generator for ComposableGenerator {
-    fn generate(&self, chunk: ChunkID) -> DenseChunk {
+    fn generate(&self, chunk: ChunkID) -> (DenseChunk, bool) {
         let mut voxel = voxel::fill(VoxelTypes::Air as u16);
         for layer in self.gen_stack.iter() {
             let material = layer.material as u16;
@@ -72,16 +72,20 @@ impl Generator for ComposableGenerator {
                 ShapeGenerator::Gen2D(generator) => generator.generate(chunk, &mut voxel, material),
                 ShapeGenerator::Gen3D(generator) => generator.generate(chunk, &mut voxel, material),
                 ShapeGenerator::Box(generator) => generator.generate(chunk, &mut voxel, material),
-                ShapeGenerator::Full => (0..CHUNK_VOLUME).for_each(|i| voxel[i] = material),
-            }
+                ShapeGenerator::Full => {
+                    (0..CHUNK_VOLUME).for_each(|i| voxel[i] = material);
+                    false
+                }
+            };
         }
+        let empty = voxel.iter().all(|voxel| !voxel::is_solid_u32(*voxel));
 
-        voxel
+        (voxel, empty)
     }
 }
 
 impl Gen2D {
-    fn generate(&self, chunk: ChunkID, voxel: &mut DenseChunk, material: VoxelType) {
+    fn generate(&self, chunk: ChunkID, voxel: &mut DenseChunk, material: VoxelType) -> bool {
         for (x, plane) in voxel.chunks_mut(32 * 32).enumerate() {
             for z in 0..32 {
                 let pos_x = (x as i32 + chunk.pos.x * 32) << chunk.lod;
@@ -94,29 +98,28 @@ impl Gen2D {
                     1.,
                     self.octaves,
                 );
-                for y in 0..32 {
-                    let pos_y = (y as i32 + chunk.pos.y * 32) << chunk.lod;
-
-                    plane[y * 32 + z] = if pos_y
-                        < ((2.0_f64.powf(height * self.y_scale)) - self.base_height) as i32
-                    {
-                        if self.invert {
-                            continue;
-                        }
-                        material
-                    } else if self.invert {
-                        material
-                    } else {
-                        continue;
+                let tweaked =
+                    ((2.0_f64.powf(height * self.y_scale)) - self.base_height).round() as i32;
+                let local_chunk_height =
+                    ((tweaked >> chunk.lod) - chunk.pos.y * 32).clamp(0, 32) as usize;
+                if self.invert {
+                    for y in local_chunk_height..32 {
+                        plane[y * 32 + z] = material;
+                    }
+                } else {
+                    for y in 0..local_chunk_height {
+                        plane[y * 32 + z] = material;
                     }
                 }
             }
         }
+        false
     }
 }
 
 impl Gen3D {
-    fn generate(&self, chunk: ChunkID, voxel: &mut DenseChunk, material: VoxelType) {
+    fn generate(&self, chunk: ChunkID, voxel: &mut DenseChunk, material: VoxelType) -> bool {
+        let mut empty = false;
         for (i, voxel) in voxel.iter_mut().enumerate() {
             let coord = idx_to_coord(i);
 
@@ -137,14 +140,17 @@ impl Gen3D {
             *voxel = if val.powf(self.exponent) < self.threshold {
                 continue;
             } else {
+                empty = true;
                 material
             }
         }
+        empty
     }
 }
 
 impl GenBox {
-    fn generate(&self, chunk: ChunkID, voxel: &mut DenseChunk, material: VoxelType) {
+    fn generate(&self, chunk: ChunkID, voxel: &mut DenseChunk, material: VoxelType) -> bool {
+        let mut empty = false;
         for (i, voxel) in voxel.iter_mut().enumerate() {
             let coord = idx_to_coord(i);
 
@@ -158,13 +164,16 @@ impl GenBox {
                 if self.invert {
                     continue;
                 }
+                empty = true;
                 material
             } else if self.invert {
+                empty = true;
                 material
             } else {
                 continue;
             }
         }
+        empty
     }
 }
 

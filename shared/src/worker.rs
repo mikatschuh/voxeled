@@ -8,7 +8,7 @@ use crate::{
     cam_controller::CamController,
     chunk::{DenseChunk, idx_to_coord, lod_at_dst},
     config::WorkerConfig,
-    mesh::MeshUpload,
+    mesh::{Mesh, MeshUpload},
     meshing::{
         BitMap2D, BitMap3D, generate_mesh, get_axis_aligned_solid_maps, get_edges, map_visible,
     },
@@ -96,28 +96,45 @@ impl Context {
             return;
         }
 
-        let data = self.world_generator.generate(chunk);
+        let (data, empty) = self.world_generator.generate(chunk);
+        if empty {
+            self.collider_tx
+                .push((chunk, Box::new([[0u32; 32]; 32])))
+                .expect("the collider queue shouldn't be full");
+            self.meshes
+                .push((chunk, Mesh::new().bytes()))
+                .expect("the mesh queue shouldn't be full");
+            self.solid_map_tx
+                .push((chunk, Box::new([[0u32; 32]; 6])))
+                .expect("the solid map queue shouldn't be full");
+            if chunk.lod == 0 {
+                self.chunk_tx
+                    .push((chunk, Chunk::from_air()))
+                    .expect("the chunk queue shouldn't be full");
+            }
+            return;
+        }
 
         let collider = Box::new(get_z_aligned_collider(&data));
         self.collider_tx
             .push((chunk, collider))
-            .expect("the collider submission queue is full (shouldn't)");
+            .expect("the collider queue shouldn't be full");
 
         let solid_maps = Box::new(get_axis_aligned_solid_maps(&data));
         let mesh = generate_mesh(&data, map_visible(&solid_maps, &neighbors));
 
         self.meshes
             .push((chunk, mesh.bytes()))
-            .expect("the mesh submission queue is full (shouldn't)");
+            .expect("the mesh queue shouldn't be full");
 
         self.solid_map_tx
             .push((chunk, Box::new(get_edges(*solid_maps))))
-            .expect("the solid map submission queue is full (shouldn't)");
+            .expect("the solid map queue shouldn't be full");
 
         if chunk.lod == 0 {
             self.chunk_tx
                 .push((chunk, Chunk::from_buffer(&data)))
-                .expect("the chunk submission queue is full (shouldn't)");
+                .expect("the chunk queue shouldn't be full");
         }
     }
 }
