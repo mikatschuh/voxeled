@@ -23,6 +23,7 @@ mod playground;
 const RENDER_DISTANCE: f32 = 200. / 32.;
 const GRAVITY: f32 = 9.81;
 const WALK_JUMP_SPEED: f32 = 5.;
+const PLAYER_VOXEL_FRICTION: f32 = 0.3;
 
 fn main() {
     env_logger::init(); // this logs error messages
@@ -192,11 +193,7 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
                             camera.add_impulse(Vec3::Y * WALK_JUMP_SPEED);
                         }
                     }
-                    camera.advance_pos(|start, end| {
-                        let mut aabb = Aabb::player(start);
-                        let blocked = aabb.sweepy_collision(&*voxels, end - start, 0.01);
-                        (aabb.player_pos(), blocked)
-                    });
+                    camera.advance_pos(&*voxels, 0.04, PLAYER_VOXEL_FRICTION);
                 }
 
                 if input_map.status {

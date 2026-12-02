@@ -1,10 +1,10 @@
-use glam::{IVec3, Vec3};
+use glam::{DVec3, IVec3, Vec3};
 
 use crate::block;
 
 use super::collision::EPSILON;
 
-const PLAYER_HALF_EXTENTS: Vec3 = Vec3::new(0.3, 0.9, 0.3);
+pub(super) const PLAYER_HALF_EXTENTS: Vec3 = Vec3::new(0.3, 0.9, 0.3);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Aabb {
@@ -14,7 +14,12 @@ pub struct Aabb {
 
 impl Aabb {
     pub fn player(pos: Vec3) -> Self {
-        let mut min = pos - PLAYER_HALF_EXTENTS;
+        Self::player_at(pos.as_dvec3())
+    }
+
+    pub(super) fn player_at(pos: DVec3) -> Self {
+        let half_extents = PLAYER_HALF_EXTENTS.as_dvec3();
+        let mut min = (pos - half_extents).as_vec3();
         // Reconstructing the box from its center can round a resting foot into the floor.
         let bottom = min.y.round();
         if (min.y - bottom).abs() <= EPSILON {
@@ -22,7 +27,7 @@ impl Aabb {
         }
         Self {
             min,
-            max: pos + PLAYER_HALF_EXTENTS,
+            max: (pos + half_extents).as_vec3(),
         }
     }
 
@@ -58,6 +63,6 @@ impl Aabb {
     }
 
     pub(super) fn blocks(&self) -> (IVec3, IVec3) {
-        (block(self.min), block(self.max))
+        (block(self.min), self.max.ceil().as_ivec3() - IVec3::ONE)
     }
 }

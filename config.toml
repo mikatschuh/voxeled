@@ -8,7 +8,7 @@ print-tps = true
 print-tps-per = 5.0
 target-tps = 1.0
 
-starting-pos = [-17252.209,  +4873.935,  +8548.131]
+starting-pos = [-17252.209, +4873.935, +8548.131]
 fov = 1.04719755
 near-plane = 0.5
 

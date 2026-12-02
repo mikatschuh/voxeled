@@ -1,9 +1,12 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use glam::{BVec3, Vec3};
+use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::{DeltaTime, physics::TCBody};
+use crate::{
+    DeltaTime,
+    physics::{TCBody, Voxel},
+};
 
 pub fn dir_from_angle(yaw: f32, pitch: f32) -> Vec3 {
     let (sin_pitch, cos_pitch) = pitch.sin_cos();
@@ -110,16 +113,22 @@ impl CamController {
         self.body.add_impulse(delta_velocity);
     }
 
-    /// Resolves the proposed position and clears velocity on axes blocked by collision.
-    pub fn advance_pos(&mut self, resolve: impl FnOnce(Vec3, Vec3) -> (Vec3, BVec3)) {
+    /// Advances the body through voxel contacts.
+    pub fn advance_pos(&mut self, voxel: &impl Voxel, restitution: f32, friction: f32) {
         let dt = self.delta_time();
         let drag = (-self.config.friction * dt).exp();
         let mut damping = Vec3::splat(drag);
         if !self.free_cam {
             damping.y = 1.0;
         }
-        self.body
-            .step(dt, damping, std::mem::take(&mut self.pending_acc), resolve);
+        self.body.step(
+            dt,
+            damping,
+            std::mem::take(&mut self.pending_acc),
+            voxel,
+            restitution,
+            friction,
+        );
     }
 
     pub fn update_speed(&mut self, change: i32) {
