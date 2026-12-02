@@ -99,31 +99,33 @@ impl Aabb {
                 break;
             }
 
-            // Include the entered layer on each crossing axis so diagonal motion
-            // also checks voxels entered through an edge or corner.
+            // Start with the layers occupied at contact, excluding the entering faces.
+            let positive = delta.to_array().map(|movement| movement > 0.0);
             let mut min_block = block(self.min);
             let mut max_block = self.max.ceil().as_ivec3() - IVec3::ONE;
             for axis in 0..3 {
                 if crossing[axis] {
                     let boundary = next_boundary[axis] as i32;
-                    if delta[axis] > 0.0 {
-                        max_block[axis] = boundary;
+                    if positive[axis] {
+                        max_block[axis] = boundary - 1;
                     } else {
-                        min_block[axis] = boundary - 1;
+                        min_block[axis] = boundary;
                     }
                 }
             }
 
             delta *= 1.0 - time;
+            // Resolve ties in X, Y, Z order. Only clear crossings extend later slabs.
             for axis in 0..3 {
                 if !crossing[axis] {
                     continue;
                 }
 
-                let entered = if delta[axis] > 0.0 {
-                    max_block[axis]
+                let boundary = next_boundary[axis] as i32;
+                let entered = if positive[axis] {
+                    boundary
                 } else {
-                    min_block[axis]
+                    boundary - 1
                 };
                 let (mut slab_min, mut slab_max) = (min_block, max_block);
                 slab_min[axis] = entered;
@@ -135,8 +137,12 @@ impl Aabb {
                         delta[axis] = 0.0;
                     }
                     next_boundary[axis] = self.leading_boundary(axis, delta[axis]);
+                } else if positive[axis] {
+                    max_block[axis] = entered;
+                    next_boundary[axis] += 1.0;
                 } else {
-                    next_boundary[axis] += delta[axis].signum();
+                    min_block[axis] = entered;
+                    next_boundary[axis] -= 1.0;
                 }
             }
         }
@@ -213,6 +219,56 @@ mod test {
                 assert!(!wall.solid_at(crate::block(player.player_pos())));
             }
         }
+    }
+
+    #[test]
+    fn sweep_continues_along_x_at_xy_and_xz_corners() {
+        for axis in [1, 2] {
+            let blocked = BVec3::new(false, axis == 1, axis == 2);
+            for x_sign in [-1, 1] {
+                for other_sign in [-1, 1] {
+                    let mut corner = IVec3::X * x_sign;
+                    corner[axis] = other_sign;
+                    let voxel = SingleSolid(corner);
+                    let delta = corner.as_vec3() * 0.5;
+                    let start = Vec3::splat(0.5);
+                    let mut player = Aabb::new(start, Vec3::splat(0.25));
+
+                    assert_eq!(player.sweepy_collision(&voxel, delta, 0.0), blocked);
+                    let mut expected = start + delta;
+                    expected[axis] = start[axis] + delta[axis] * 0.5;
+                    assert_eq!(player, Aabb::new(expected, Vec3::splat(0.25)));
+                    assert!(!voxel.volume_collides((
+                        crate::block(player.min),
+                        player.max.ceil().as_ivec3() - IVec3::ONE,
+                    )));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sweep_checks_z_last_at_a_three_axis_corner() {
+        let voxel = SingleSolid(IVec3::ONE);
+        let mut player = Aabb::new(Vec3::splat(0.5), Vec3::splat(0.25));
+
+        assert_eq!(
+            player.sweepy_collision(&voxel, Vec3::splat(0.5), 0.0),
+            BVec3::new(false, false, true)
+        );
+        assert_eq!(player.max, Vec3::new(1.25, 1.25, 1.0));
+    }
+
+    #[test]
+    fn sweep_checks_the_x_face_before_entering_z() {
+        let voxel = SingleSolid(IVec3::X);
+        let mut player = Aabb::new(Vec3::splat(0.5), Vec3::splat(0.25));
+
+        assert_eq!(
+            player.sweepy_collision(&voxel, Vec3::new(0.5, 0.0, 0.5), 0.0),
+            BVec3::new(true, false, false)
+        );
+        assert_eq!(player.max, Vec3::new(1.0, 0.75, 1.25));
     }
 
     struct SingleSolid(IVec3);
