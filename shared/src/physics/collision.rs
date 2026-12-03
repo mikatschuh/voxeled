@@ -79,21 +79,22 @@ impl Aabb {
         });
 
         loop {
-            let time_to_boundary: [f32; 3] = array::from_fn(|axis| {
+            let fraction_to_boundary: [f32; 3] = array::from_fn(|axis| {
                 if delta[axis] == 0.0 {
                     f32::INFINITY
                 } else {
                     ((next_boundary[axis] - leading_face[axis]) / delta[axis]).max(0.0)
                 }
             });
-            let fraction = time_to_boundary[0]
-                .min(time_to_boundary[1])
-                .min(time_to_boundary[2]);
+            let fraction = fraction_to_boundary[0]
+                .min(fraction_to_boundary[1])
+                .min(fraction_to_boundary[2]);
             if fraction > 1.0 {
                 return None;
             }
 
-            let crossing = time_to_boundary.map(|time| time == fraction);
+            let crossing = fraction_to_boundary.map(|time| time == fraction);
+            // These are the minimal fractions
             let mut at_boundary = self.clone();
             at_boundary.step(delta * fraction);
             let (mut min_block, mut max_block) = at_boundary.blocks();
@@ -181,7 +182,11 @@ mod test {
     fn sweep_detects_small_downward_steps_at_the_floor() {
         for height in [0, 8] {
             let ground = SingleSolid(IVec3::new(0, height - 1, 0));
-            let player = Aabb::player(Vec3::new(0.5, height as f32 + 0.9, 0.5));
+            let player = Aabb::player(Vec3::new(
+                0.5,
+                height as f32 + super::super::aabb::PLAYER_MIN_EXTENTS.y,
+                0.5,
+            ));
             let hit = player
                 .first_hit(&ground, Vec3::NEG_Y * (super::EPSILON / 2.0))
                 .unwrap();

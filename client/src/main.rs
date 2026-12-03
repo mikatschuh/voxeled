@@ -21,8 +21,8 @@ mod gpu;
 mod playground;
 
 const RENDER_DISTANCE: f32 = 200. / 32.;
-const GRAVITY: f32 = 9.81;
-const WALK_JUMP_SPEED: f32 = 5.;
+const GRAVITY: f32 = 9.81 * 3.;
+const WALK_JUMP_SPEED: f32 = 5. * 3.;
 const PLAYER_VOXEL_FRICTION: f32 = 0.3;
 
 fn main() {
@@ -59,7 +59,7 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
 
         let delta_time = DeltaTimeMeter::new();
 
-        let seed: u64 = 0x6b_fb_99_99_77_f4_cd_52; //random::get_random(0, u64::MAX);
+        let seed: u64 = 0x21b9_cabc_bf21_272e; // 0x6bfb_9999_77f4_cd52;
         println!("world seed: {:16x}", seed);
 
         Self {

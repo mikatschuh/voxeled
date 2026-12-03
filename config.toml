@@ -1,7 +1,7 @@
 full-detail-distance = 500.0
 full-detail-generation-distance = 500.0
 task-cancelation-lod-threshold = 2
-render-distance = 100_000.0
+render-distance = 7_500.0
 max-chunks = 100_000
 
 print-tps = true
@@ -10,7 +10,7 @@ target-tps = 1.0
 
 starting-pos = [-17252.209, +4873.935, +8548.131]
 fov = 1.04719755
-near-plane = 0.5
+near-plane = 0.3
 
 gpu-mesh-upload-time = 1.0
 
