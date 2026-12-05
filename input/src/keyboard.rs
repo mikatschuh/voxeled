@@ -63,7 +63,7 @@ impl KeyboardState {
             },
             scrolling: {
                 let scrolling_motion = self.mouse_wheel.unwrap_or(VEC32_ZERO);
-                scrolling_motion.y.round() as i32
+                scrolling_motion.y
             },
         }
     }
@@ -92,8 +92,12 @@ impl KeyboardState {
                     ..
                 } => {
                     self.mouse_wheel = Some(PhysicalPosition::new(
-                        self.mouse_wheel.unwrap_or(VEC32_ZERO).x + *x,
-                        self.mouse_wheel.unwrap_or(VEC32_ZERO).y - *y,
+                        self.mouse_wheel.unwrap_or(VEC32_ZERO).x
+                            + *x * key_map.touchpad_scroll_sensitivity
+                                * if key_map.touchpad_invert_x { -1. } else { 1. },
+                        self.mouse_wheel.unwrap_or(VEC32_ZERO).y
+                            - *y * key_map.touchpad_scroll_sensitivity
+                                * if key_map.touchpad_invert_y { -1. } else { 1. },
                     ))
                 }
                 WindowEvent::MouseWheel {

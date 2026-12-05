@@ -25,7 +25,7 @@ pub struct Vectors {
     pub movement_vector: Vec3,
 
     pub turning_vector: Vec2,
-    pub scrolling: i32,
+    pub scrolling: f32,
 }
 
 impl Vectors {
@@ -144,11 +144,11 @@ mod tests {
 
         let (vectors, _) = filter.get(1.0 / 60.0);
         assert_eq!(vectors.turning_vector, Vec2::new(-2.0, -2.0));
-        assert_eq!(vectors.scrolling, -2);
+        assert_eq!(vectors.scrolling, -2.);
 
         filter.end_frame();
         let (vectors, _) = filter.get(1.0 / 60.0);
         assert_eq!(vectors.turning_vector, Vec2::ZERO);
-        assert_eq!(vectors.scrolling, 0);
+        assert_eq!(vectors.scrolling, 0.);
     }
 }

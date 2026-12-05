@@ -56,7 +56,7 @@ impl GamepadState {
         Vectors {
             movement_vector: self.movement,
             turning_vector: self.look * LOOK_UNITS_PER_SECOND * delta_seconds.min(0.1),
-            scrolling: self.speed_steps,
+            scrolling: self.speed_steps as f32,
         }
     }
 }
@@ -90,9 +90,9 @@ mod tests {
         state.press_button(Button::Start, &mut actions);
         assert!(actions.pause);
         state.press_button(Button::DPadDown, &mut actions);
-        assert_eq!(state.vectors(0.0).scrolling, -1);
+        assert_eq!(state.vectors(0.0).scrolling, -1.);
         state.press_button(Button::DPadUp, &mut actions);
         state.press_button(Button::DPadUp, &mut actions);
-        assert_eq!(state.vectors(0.0).scrolling, 1);
+        assert_eq!(state.vectors(0.0).scrolling, 1.);
     }
 }

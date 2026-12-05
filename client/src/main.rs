@@ -66,7 +66,7 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
             engine_channel: voxine::engine_thread(
                 config.clone().engine_config(),
                 CamController::new(
-                    Vec3::from_array(config.starting_pos),
+                    Vec3::Y * 200., //Vec3::from_array(config.starting_pos),
                     0.,
                     0.,
                     true,
@@ -80,9 +80,9 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
                             noise: Noise::new((seed ^ 0x19_af_2b_7c_e8_9a_7d_d3) as u32),
                             octaves: 13,
                             base_height: -1.,
-                            x_scale: 5000.,
+                            x_scale: 10000., // 5000.
                             y_scale: 15.,
-                            z_scale: 5000.,
+                            z_scale: 10000.,
                         },
                         voxine::VoxelTypes::Air,
                     )
@@ -178,7 +178,7 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
                     camera.rotate_around_angle(vectors.turning_vector.x, -vectors.turning_vector.y);
                 }
 
-                if vectors.scrolling != 0 {
+                if vectors.scrolling != 0. {
                     camera.update_speed(vectors.scrolling);
                 }
 
