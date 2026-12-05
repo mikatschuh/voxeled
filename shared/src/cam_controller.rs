@@ -21,7 +21,10 @@ fn wrap_angle(angle: f32) -> f32 {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct CameraConfig {
-    friction: f32,
+    drag: f32,
+    voxel_friction: f32,
+    jump_impulse: f32,
+    gravity: f32,
     standart_speed: f32,
     max_speed: f32,
     acc_change_sensitivity: f32,
@@ -108,13 +111,21 @@ impl CamController {
         self.pending_acc += acc;
     }
 
+    pub fn apply_gravity(&mut self) {
+        self.add_acc(Vec3::NEG_Y * self.config.gravity);
+    }
+
     /// Queues a one-time velocity change in world units per second.
     pub fn add_impulse(&mut self, delta_velocity: Vec3) {
         self.body.add_impulse(delta_velocity);
     }
 
+    pub fn jump(&mut self) {
+        self.add_impulse(Vec3::Y * self.config.jump_impulse);
+    }
+
     /// Advances the body through voxel contacts.
-    pub fn advance_pos(&mut self, voxel: &impl Voxel, restitution: f32, friction: f32) {
+    pub fn advance_pos(&mut self, voxel: &impl Voxel, restitution: f32) {
         let dt = self.delta_time();
         let drag = (-self.config.drag * dt).exp();
         let mut damping = Vec3::splat(drag);
@@ -126,7 +137,7 @@ impl CamController {
             damping,
             std::mem::take(&mut self.pending_acc),
             voxel,
-            (restitution, friction),
+            (restitution, self.config.voxel_friction),
             !self.free_cam,
         );
     }

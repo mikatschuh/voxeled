@@ -28,6 +28,8 @@ config-sender-cap = 64
 [camera]
 drag = 1.0
 voxel-friction = 0.3
+jump-impulse = 12.0
+gravity = 29.43
 standart-speed = 50.0
 max-speed = 1000.0
 acc-change-sensitivity = 1.5

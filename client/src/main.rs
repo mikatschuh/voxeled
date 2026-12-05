@@ -21,9 +21,6 @@ mod gpu;
 mod playground;
 
 const RENDER_DISTANCE: f32 = 200. / 32.;
-const GRAVITY: f32 = 9.81 * 3.;
-const WALK_JUMP_SPEED: f32 = 5. * 3.;
-const PLAYER_VOXEL_FRICTION: f32 = 0.3;
 
 fn main() {
     env_logger::init(); // this logs error messages
@@ -187,13 +184,13 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
                     let voxels = self.engine_channel.voxel_collider.read();
                     camera.add_input(vectors.movement_vector);
                     if !camera.free_cam() {
-                        camera.add_acc(Vec3::NEG_Y * GRAVITY);
+                        camera.apply_gravity();
                         if input_map.jump && Aabb::player(camera.pos()).is_on_ground(&*voxels) {
                             dbg!("jumped");
-                            camera.add_impulse(Vec3::Y * WALK_JUMP_SPEED);
+                            camera.jump();
                         }
                     }
-                    camera.advance_pos(&*voxels, 0.04, PLAYER_VOXEL_FRICTION);
+                    camera.advance_pos(&*voxels, 0.04);
                 }
 
                 if input_map.status {

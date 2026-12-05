@@ -1,4 +1,4 @@
-use std::{collections::HashMap, time::Instant};
+use std::{collections::HashMap, path::Path, time::Instant};
 
 use glam::Vec3;
 use texture::Texture;
@@ -23,6 +23,8 @@ mod texture;
 pub mod texture_set;
 pub mod window;
 
+pub use shader::ShaderReloadError;
+
 /// Ein Drawer. Der Drawer ist der Zugang zur Graphikkarte. Er ist an ein Fenster genüpft.
 pub struct Gpu<'a> {
     // bind groups:
@@ -43,6 +45,8 @@ pub struct Gpu<'a> {
     render_target_bind_group: wgpu::BindGroup,
     render_target_bind_group_layout: wgpu::BindGroupLayout,
 
+    render_pipeline_layout: wgpu::PipelineLayout,
+    post_processing_pipeline_layout: wgpu::PipelineLayout,
     render_pipeline: wgpu::RenderPipeline,
     post_processing_pipeline: wgpu::RenderPipeline,
 
@@ -241,7 +245,32 @@ impl<'a> Gpu<'a> {
                 },
             ],
         });
-        let shader = device.create_shader_module(crate::gpu::shader::make_shader());
+        let render_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Render Pipeline Layout"),
+                bind_group_layouts: &[&texture_bind_group_layout, &camera_bind_group_layout],
+                push_constant_ranges: &[wgpu::PushConstantRange {
+                    stages: wgpu::ShaderStages::VERTEX,
+                    range: 0..20,
+                }],
+            });
+        let post_processing_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Pipeline Layout"),
+                bind_group_layouts: &[
+                    &render_target_bind_group_layout,
+                    &depth_texture_bind_group_layout,
+                ],
+                push_constant_ranges: &[],
+            });
+        let (render_pipeline, post_processing_pipeline) = Self::load_pipelines(
+            &device,
+            &render_pipeline_layout,
+            &post_processing_pipeline_layout,
+            surface_config.format,
+        )
+        .await
+        .expect("load startup shaders");
 
         let render_target = Texture::create_rendering_target(&device, &surface_config);
 
@@ -308,32 +337,86 @@ impl<'a> Gpu<'a> {
             queue,
             depth_texture,
             depth_texture_bind_group,
-            render_pipeline: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            render_pipeline_layout,
+            post_processing_pipeline_layout,
+            render_pipeline,
+            post_processing_pipeline,
+            depth_texture_bind_group_layout,
+            render_target_bind_group_layout,
+            device,
+            config: surface_config,
+            view_proj_buffer: camera_buffer,
+            vertices_per_face: 4,
+            perf_stats: PerformanceStats::new(),
+        }
+    }
+    /// Reloads the WGSL files and replaces both pipelines on success.
+    #[allow(dead_code)] // Callers choose when to reload.
+    pub async fn reload_shader(&mut self) -> Result<(), ShaderReloadError> {
+        (self.render_pipeline, self.post_processing_pipeline) = Self::load_pipelines(
+            &self.device,
+            &self.render_pipeline_layout,
+            &self.post_processing_pipeline_layout,
+            self.config.format,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn load_pipelines(
+        device: &wgpu::Device,
+        render_pipeline_layout: &wgpu::PipelineLayout,
+        post_processing_pipeline_layout: &wgpu::PipelineLayout,
+        format: wgpu::TextureFormat,
+    ) -> Result<(wgpu::RenderPipeline, wgpu::RenderPipeline), ShaderReloadError> {
+        let source = shader::make_shader(Path::new("./shader"))?;
+
+        device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        device.push_error_scope(wgpu::ErrorFilter::Internal);
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
+
+        let module = device.create_shader_module(source);
+        let pipelines = Self::create_pipelines(
+            device,
+            &module,
+            render_pipeline_layout,
+            post_processing_pipeline_layout,
+            format,
+        );
+
+        let validation = device.pop_error_scope();
+        let internal = device.pop_error_scope();
+        let out_of_memory = device.pop_error_scope();
+        let (validation, internal, out_of_memory) =
+            (validation.await, internal.await, out_of_memory.await);
+        match validation.or(internal).or(out_of_memory) {
+            Some(error) => Err(ShaderReloadError::Gpu(error)),
+            None => Ok(pipelines),
+        }
+    }
+
+    fn create_pipelines(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        render_pipeline_layout: &wgpu::PipelineLayout,
+        post_processing_pipeline_layout: &wgpu::PipelineLayout,
+        format: wgpu::TextureFormat,
+    ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+        (
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("Render Pipeline"),
-                layout: Some(
-                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("Render Pipeline Layout"),
-                        bind_group_layouts: &[
-                            &texture_bind_group_layout,
-                            &camera_bind_group_layout,
-                        ],
-                        push_constant_ranges: &[wgpu::PushConstantRange {
-                            stages: wgpu::ShaderStages::VERTEX,
-                            range: 0..20,
-                        }],
-                    }),
-                ),
+                layout: Some(render_pipeline_layout),
                 vertex: wgpu::VertexState {
-                    module: &shader,
+                    module: shader,
                     entry_point: Some("vs_main"),
                     buffers: &[voxine::Instance::desc()],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module: &shader,
+                    module: shader,
                     entry_point: Some("fs_main"),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: surface_config.format,
+                        format,
                         blend: Some(wgpu::BlendState {
                             color: wgpu::BlendComponent {
                                 src_factor: wgpu::BlendFactor::SrcAlpha,
@@ -377,63 +460,46 @@ impl<'a> Gpu<'a> {
                 multiview: None,
                 cache: None,
             }),
-            post_processing_pipeline: device.create_render_pipeline(
-                &wgpu::RenderPipelineDescriptor {
-                    label: Some("Post Processing Pipeline"),
-                    layout: Some(
-                        &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                            label: Some("Pipeline Layout"),
-                            bind_group_layouts: &[
-                                &render_target_bind_group_layout,
-                                &depth_texture_bind_group_layout,
-                            ], // Bind Group für die Textur
-                            push_constant_ranges: &[],
-                        }),
-                    ),
-                    vertex: wgpu::VertexState {
-                        module: &shader,
-                        entry_point: Some("full_screen_quat"),
-                        buffers: &[], // Keine Vertex-Daten, weil wir ein Fullscreen-Quad generieren
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader,
-                        entry_point: Some("post_processing"),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: surface_config.format, // Das Renderziel (z. B. Swapchain-Format)
-                            blend: Some(wgpu::BlendState::REPLACE), // Einfaches Overwriting
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList, // Wir rendern ein Quad aus 2 Dreiecken
-                        strip_index_format: None,
-                        front_face: wgpu::FrontFace::Ccw,
-                        cull_mode: Some(wgpu::Face::Back),
-                        polygon_mode: wgpu::PolygonMode::Fill,
-                        unclipped_depth: false,
-                        conservative: false,
-                    },
-                    depth_stencil: None, // Keine Depth-Tests nötig, weil wir nur das Bild verarbeiten
-                    multisample: wgpu::MultisampleState {
-                        count: 1,
-                        mask: !0,
-                        alpha_to_coverage_enabled: false,
-                    },
-                    multiview: None,
-                    cache: None,
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Post Processing Pipeline"),
+                layout: Some(post_processing_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("full_screen_quat"),
+                    buffers: &[], // Keine Vertex-Daten, weil wir ein Fullscreen-Quad generieren
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
-            ),
-            depth_texture_bind_group_layout,
-            render_target_bind_group_layout,
-            device,
-            config: surface_config,
-            view_proj_buffer: camera_buffer,
-            vertices_per_face: 4,
-            perf_stats: PerformanceStats::new(),
-        }
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some("post_processing"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::REPLACE), // Einfaches Overwriting
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList, // Wir rendern ein Quad aus 2 Dreiecken
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: Some(wgpu::Face::Back),
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    unclipped_depth: false,
+                    conservative: false,
+                },
+                depth_stencil: None, // Keine Depth-Tests nötig, weil wir nur das Bild verarbeiten
+                multisample: wgpu::MultisampleState {
+                    count: 1,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview: None,
+                cache: None,
+            }),
+        )
     }
+
     /// Eine Methode welche die Fenstergröße anpasst.
     pub fn resize(&mut self, new_size: winit::dpi::PhysicalSize<u32>) {
         if new_size.width > 0 && new_size.height > 0 {

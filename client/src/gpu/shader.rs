@@ -1,37 +1,116 @@
-use std::ffi::OsString;
-use std::fs;
-use std::path::PathBuf;
+use std::{
+    error::Error,
+    ffi::OsStr,
+    fmt, fs, io,
+    path::{Path, PathBuf},
+};
 
-pub(super) fn make_shader() -> wgpu::ShaderModuleDescriptor<'static> {
-    wgpu::ShaderModuleDescriptor {
-        label: None,
-        source: wgpu::ShaderSource::Wgsl(
-            (collect_shader(std::path::PathBuf::from("./shader"))
-                + &format!(
-                    "const RENDER_DISTANCE: f32 = {:.3};",
-                    crate::RENDER_DISTANCE
-                ))
-                .into(),
-        ),
-    }
+#[derive(Debug)]
+pub enum ShaderReloadError {
+    Read { path: PathBuf, source: io::Error },
+    Gpu(wgpu::Error),
 }
-fn collect_shader(path: PathBuf) -> String {
-    let mut shader_code = String::new();
-    for dir_entry in if let Ok(dir_iter) = fs::read_dir(&path) {
-        dir_iter
-    } else {
-        panic!("wrong working directory");
-    }
-    .flatten()
-    {
-        let entry_path = dir_entry.path();
-        if entry_path.is_dir() && entry_path.file_name() != Some(&OsString::from("target")) {
-            shader_code += &collect_shader(entry_path)
-        } else if entry_path.extension() == Some(&OsString::from("wgsl"))
-            && let Ok(file_content) = fs::read_to_string(entry_path)
-        {
-            shader_code += &file_content
+
+impl fmt::Display for ShaderReloadError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read { path, source } => write!(formatter, "{}: {source}", path.display()),
+            Self::Gpu(error) => write!(formatter, "{error}"),
         }
     }
-    shader_code
+}
+
+impl Error for ShaderReloadError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Read { source, .. } => Some(source),
+            Self::Gpu(error) => Some(error),
+        }
+    }
+}
+
+pub(super) fn make_shader(
+    path: &Path,
+) -> Result<wgpu::ShaderModuleDescriptor<'static>, ShaderReloadError> {
+    let mut shader_code = String::new();
+    collect_shader(path, &mut shader_code)?;
+    Ok(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            shader_code
+                .replace(
+                    "__RENDER_DISTANCE__",
+                    &format!("{:.3}", crate::RENDER_DISTANCE),
+                )
+                .into(),
+        ),
+    })
+}
+
+fn collect_shader(path: &Path, shader_code: &mut String) -> Result<(), ShaderReloadError> {
+    let read_error = |source| ShaderReloadError::Read {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut paths = fs::read_dir(path)
+        .map_err(read_error)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(read_error)?;
+    paths.sort_unstable();
+
+    for path in paths {
+        let read_error = |source| ShaderReloadError::Read {
+            path: path.clone(),
+            source,
+        };
+        let metadata = fs::metadata(&path).map_err(read_error)?;
+        if metadata.is_dir() {
+            if path.file_name() != Some(OsStr::new("target")) {
+                collect_shader(&path, shader_code)?;
+            }
+        } else if path.extension() == Some(OsStr::new("wgsl")) {
+            shader_code.push_str(&fs::read_to_string(&path).map_err(read_error)?);
+            shader_code.push('\n');
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shader_directory() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../shader")
+    }
+
+    #[test]
+    fn loads_nested_wgsl_helpers() {
+        let root = shader_directory();
+        let helper = fs::read_to_string(root.join("helpers/sdfs.wgsl")).unwrap();
+        let shader = make_shader(&root).unwrap();
+        let wgpu::ShaderSource::Wgsl(source) = shader.source else {
+            panic!("expected WGSL source");
+        };
+
+        assert!(!helper.is_empty());
+        assert!(source.contains(&helper));
+        assert!(source.contains("fn vs_main"));
+    }
+
+    #[test]
+    fn reports_the_missing_directory() {
+        let path = shader_directory().join("missing-shader-directory");
+        let Err(ShaderReloadError::Read {
+            path: reported_path,
+            source,
+        }) = make_shader(&path)
+        else {
+            panic!("expected a shader read error");
+        };
+
+        assert_eq!(reported_path, path);
+        assert_eq!(source.kind(), io::ErrorKind::NotFound);
+    }
 }
