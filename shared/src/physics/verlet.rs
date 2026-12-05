@@ -3,10 +3,64 @@ use glam::{DVec3, Vec3};
 use super::{
     Aabb, Voxel,
     aabb::{PLAYER_MAX_EXTENTS, PLAYER_MIN_EXTENTS},
+    collision::SweepHit,
 };
 
 const MAX_CONTACTS_PER_STEP: usize = 16;
 const RESTING_SPEED: f32 = 0.05;
+const AUTO_STEP_HEIGHT: f32 = 1.0;
+
+fn snap_to_contact(pos: &mut DVec3, hit: &SweepHit) {
+    let face_offset = if hit.normal > 0.0 {
+        PLAYER_MIN_EXTENTS[hit.axis]
+    } else {
+        -PLAYER_MAX_EXTENTS[hit.axis]
+    };
+    pos[hit.axis] = f64::from(hit.boundary) + f64::from(face_offset);
+}
+
+fn try_step_up(
+    pos: DVec3,
+    voxel: &impl Voxel,
+    wall: &SweepHit,
+    mut forward: Vec3,
+) -> Option<(DVec3, f32)> {
+    forward.y = 0.0;
+    let start = Aabb::player_at(pos);
+    if voxel.volume_collides(start.blocks()) || !start.is_on_ground(voxel) {
+        return None;
+    }
+
+    let up = Vec3::Y * AUTO_STEP_HEIGHT;
+    if start
+        .first_hit(voxel, up)
+        .is_some_and(|hit| hit.fraction < 1.0)
+    {
+        return None;
+    }
+
+    let mut raised_pos = pos + up.as_dvec3();
+    let raised = Aabb::player_at(raised_pos);
+    if voxel.volume_collides(raised.blocks()) {
+        return None;
+    }
+    let raised_hit = raised.first_hit(voxel, forward);
+    let fraction = raised_hit.as_ref().map_or(1.0, |hit| hit.fraction);
+    raised_pos += forward.as_dvec3() * f64::from(fraction);
+    if let Some(hit) = raised_hit {
+        snap_to_contact(&mut raised_pos, &hit);
+    }
+    if (raised_pos[wall.axis] - pos[wall.axis]) * f64::from(wall.normal) >= 0.0 {
+        return None;
+    }
+
+    let landing = Aabb::player_at(raised_pos).first_hit(voxel, -up)?;
+    if landing.boundary <= start.min.y {
+        return None;
+    }
+    snap_to_contact(&mut raised_pos, &landing);
+    Some((raised_pos, fraction))
+}
 
 fn apply_friction(velocity: &mut Vec3, axis: usize, speed_limit: f32) {
     if speed_limit <= 0.0 {
@@ -61,10 +115,29 @@ impl TCBody {
         &mut self,
         time: f32,
         damping: Vec3,
-        mut acceleration: Vec3,
+        acceleration: Vec3,
         voxel: &impl Voxel,
         restitution: f32,
         friction: f32,
+    ) {
+        self.step_with_auto_step(
+            time,
+            damping,
+            acceleration,
+            voxel,
+            (restitution, friction),
+            false,
+        );
+    }
+
+    pub(crate) fn step_with_auto_step(
+        &mut self,
+        time: f32,
+        damping: Vec3,
+        mut acceleration: Vec3,
+        voxel: &impl Voxel,
+        (restitution, friction): (f32, f32),
+        auto_step: bool,
     ) {
         self.velocity = self.velocity * damping + std::mem::take(&mut self.pending_impulse);
         let mut support = Vec3::ZERO;
@@ -86,14 +159,38 @@ impl TCBody {
 
             let elapsed = remaining * hit.fraction;
             self.pos += displacement.as_dvec3() * f64::from(hit.fraction);
-            let face_offset = if hit.normal > 0.0 {
-                PLAYER_MIN_EXTENTS[hit.axis]
-            } else {
-                -PLAYER_MAX_EXTENTS[hit.axis]
-            };
-            self.pos[hit.axis] = f64::from(hit.boundary) + f64::from(face_offset);
+            snap_to_contact(&mut self.pos, &hit);
             self.velocity = velocity_after(self.velocity, acceleration, support, friction, elapsed);
             remaining -= elapsed;
+
+            if auto_step && hit.axis != 1 && self.velocity.y <= 0.0 && remaining > 0.0 {
+                let mut grounded_acceleration = acceleration;
+                let mut grounded_support = support;
+                grounded_support.y = support.y.max(-acceleration.y);
+                grounded_acceleration.y = 0.0;
+                let mut grounded_velocity = self.velocity;
+                grounded_velocity.y = 0.0;
+                apply_friction(&mut grounded_velocity, 1, friction * -self.velocity.y);
+                let end_velocity = velocity_after(
+                    grounded_velocity,
+                    grounded_acceleration,
+                    grounded_support,
+                    friction,
+                    remaining,
+                );
+                let forward = (grounded_velocity + end_velocity) * (0.5 * remaining);
+                if let Some((pos, fraction)) = try_step_up(self.pos, voxel, &hit, forward) {
+                    self.pos = pos;
+                    acceleration = grounded_acceleration;
+                    support = grounded_support;
+                    // A second riser can stop the raised sweep before the tick ends.
+                    let elapsed = remaining * fraction;
+                    self.velocity =
+                        velocity_after(grounded_velocity, acceleration, support, friction, elapsed);
+                    remaining -= elapsed;
+                    continue;
+                }
+            }
 
             let normal_speed = self.velocity[hit.axis] * hit.normal;
             let rebound_speed = -normal_speed * restitution;
@@ -174,6 +271,96 @@ mod tests {
     impl Voxel for Floor {
         fn solid_at(&self, pos: IVec3) -> bool {
             pos.y == 0
+        }
+    }
+
+    struct StepTerrain<'a>(&'a [IVec3]);
+
+    impl Voxel for StepTerrain<'_> {
+        fn solid_at(&self, pos: IVec3) -> bool {
+            Floor.solid_at(pos) || self.0.contains(&pos)
+        }
+    }
+
+    #[test]
+    fn walking_climbs_successive_risers_at_different_tick_sizes() {
+        for direction in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
+            let first = direction;
+            let second = first + direction;
+            let terrain =
+                StepTerrain(&[first + IVec3::Y, second + IVec3::Y, second + IVec3::Y * 2]);
+            let start = Vec3::new(0.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5);
+            for ticks in [1, 30, 240] {
+                let mut body = TCBody::new(start);
+                body.add_impulse(direction.as_vec3() * 2.25);
+                for _ in 0..ticks {
+                    body.step_with_auto_step(
+                        1.0 / ticks as f32,
+                        Vec3::ONE,
+                        Vec3::NEG_Y * 10.0,
+                        &terrain,
+                        (0.0, 0.0),
+                        true,
+                    );
+                }
+                let expected = start + direction.as_vec3() * 2.25 + Vec3::Y * 2.0;
+                assert!(
+                    body.pos().abs_diff_eq(expected, 0.001),
+                    "{direction} at {ticks} ticks: {:?}",
+                    body.pos()
+                );
+                assert!(Aabb::player_at(body.pos).is_on_ground(&terrain));
+                assert_eq!(body.velocity, direction.as_vec3() * 2.25);
+            }
+        }
+    }
+
+    #[test]
+    fn walking_rejects_steps_without_clearance_or_a_higher_landing() {
+        let tread = IVec3::new(1, 1, 0);
+        for (blocks, speed) in [
+            (&[tread, tread + IVec3::Y][..], 1.0),
+            (&[tread, IVec3::new(0, 4, 0)][..], 1.0),
+            (&[tread][..], 2.5),
+        ] {
+            let mut body = TCBody::new(Vec3::new(0.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5));
+            body.add_impulse(Vec3::X * speed);
+            body.step_with_auto_step(
+                1.0,
+                Vec3::ONE,
+                Vec3::NEG_Y * 10.0,
+                &StepTerrain(blocks),
+                (0.0, 0.0),
+                true,
+            );
+            let aabb = Aabb::player_at(body.pos);
+            assert_eq!(aabb.max.x, 1.0);
+            assert_eq!(aabb.min.y, 1.0);
+            assert_eq!(body.velocity, Vec3::ZERO);
+        }
+    }
+
+    #[test]
+    fn step_up_requires_enabled_mode_and_ground_contact() {
+        let terrain = StepTerrain(&[IVec3::new(1, 1, 0)]);
+        for (auto_step, feet_y, vertical_speed, gravity) in [
+            (false, 1.0, 0.0, 0.0),
+            (true, 1.0, 3.0, 10.0),
+            (true, 1.5, -1.0, 10.0),
+        ] {
+            let mut body = TCBody::new(Vec3::new(0.57, feet_y + PLAYER_MIN_EXTENTS.y, 0.5));
+            body.add_impulse(Vec3::new(3.0, vertical_speed, 0.0));
+            body.step_with_auto_step(
+                1.0 / 30.0,
+                Vec3::ONE,
+                Vec3::NEG_Y * gravity,
+                &terrain,
+                (0.0, 0.0),
+                auto_step,
+            );
+            let aabb = Aabb::player_at(body.pos);
+            assert_eq!(aabb.max.x, 1.0);
+            assert!(aabb.min.y < 2.0);
         }
     }
 

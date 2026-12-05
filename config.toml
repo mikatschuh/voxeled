@@ -26,7 +26,8 @@ solid-map-queue-cap = 100_000
 config-sender-cap = 64
 
 [camera]
-friction = 1.0
+drag = 1.0
+voxel-friction = 0.3
 standart-speed = 50.0
 max-speed = 1000.0
 acc-change-sensitivity = 1.5

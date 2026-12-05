@@ -116,23 +116,23 @@ impl CamController {
     /// Advances the body through voxel contacts.
     pub fn advance_pos(&mut self, voxel: &impl Voxel, restitution: f32, friction: f32) {
         let dt = self.delta_time();
-        let drag = (-self.config.friction * dt).exp();
+        let drag = (-self.config.drag * dt).exp();
         let mut damping = Vec3::splat(drag);
         if !self.free_cam {
             damping.y = 1.0;
         }
-        self.body.step(
+        self.body.step_with_auto_step(
             dt,
             damping,
             std::mem::take(&mut self.pending_acc),
             voxel,
-            restitution,
-            friction,
+            (restitution, friction),
+            !self.free_cam,
         );
     }
 
-    pub fn update_speed(&mut self, change: i32) {
-        self.speed *= (self.config.acc_change_sensitivity * change as f32).exp();
+    pub fn update_speed(&mut self, change: f32) {
+        self.speed *= (self.config.acc_change_sensitivity * change).exp();
 
         self.speed = self.speed.clamp(
             self.config.standart_speed / self.config.max_speed,
