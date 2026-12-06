@@ -36,6 +36,7 @@ impl SphereGeneratorAllocations {
 
         self.touched.clear();
         self.candidates.clear();
+        self.next_lod_candidates.clear();
 
         let base_chunk = ChunkID::from_pos(center, 0);
         self.candidates.push_back(base_chunk);

@@ -36,14 +36,7 @@ pub(super) fn make_shader(
     collect_shader(path, &mut shader_code)?;
     Ok(wgpu::ShaderModuleDescriptor {
         label: None,
-        source: wgpu::ShaderSource::Wgsl(
-            shader_code
-                .replace(
-                    "__RENDER_DISTANCE__",
-                    &format!("{:.3}", crate::RENDER_DISTANCE),
-                )
-                .into(),
-        ),
+        source: wgpu::ShaderSource::Wgsl(shader_code.into()),
     })
 }
 

@@ -351,7 +351,6 @@ impl<'a> Gpu<'a> {
         }
     }
     /// Reloads the WGSL files and replaces both pipelines on success.
-    #[allow(dead_code)] // Callers choose when to reload.
     pub async fn reload_shader(&mut self) -> Result<(), ShaderReloadError> {
         (self.render_pipeline, self.post_processing_pipeline) = Self::load_pipelines(
             &self.device,

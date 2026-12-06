@@ -24,7 +24,6 @@ rtrb = "*"
 notify = "6"
 toml = "0.8"
 serde = { version = "1", features = ["derive"] }
-blake3 = "1"
 
 [dev-dependencies]
 criterion = "0.4"

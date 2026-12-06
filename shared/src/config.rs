@@ -75,7 +75,7 @@ impl EngineConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorkerConfig {
     pub task_cancelation_lod_threshold: u16,
     pub full_detail_distance: f32,

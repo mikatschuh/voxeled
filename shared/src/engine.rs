@@ -117,11 +117,26 @@ pub fn engine_thread(
                     use Update::*;
                     match update {
                         ConfigUpdate { update } => {
-                            working_class.submit_config_update(update.worker_config());
+                            if config.full_detail_distance != update.full_detail_distance
+                                || config.total_generation_distance
+                                    != update.total_generation_distance
+                                || config.max_chunks != update.max_chunks
+                                || config.task_cancelation_lod_threshold
+                                    != update.task_cancelation_lod_threshold
+                            {
+                                players_last_pos = None;
+                            }
+                            if config.worker_config() != update.worker_config() {
+                                working_class.submit_config_update(update.worker_config());
+                            }
                             config.update(update);
                         }
                         ShutDown => break 'tick_loop,
                     }
+                }
+
+                while let Ok(chunk) = discarded_tasks_queue.pop() {
+                    submitted_chunks.remove(&chunk);
                 }
 
                 // submit chunk generation tasks
@@ -178,15 +193,6 @@ pub fn engine_thread(
                     }
                 }
 
-                while let Ok(chunk) = discarded_tasks_queue.pop() {
-                    submitted_chunks.remove(&chunk);
-                }
-
-                let tick_time = tick_start.elapsed().as_secs_f64();
-                if tick_time < config.target_tps {
-                    thread::sleep(Duration::from_secs_f64(config.target_tps - tick_time));
-                }
-
                 // tick measurement
                 tick_count += 1;
                 let time_elapsed = time_window.elapsed().as_secs_f64();
@@ -201,6 +207,11 @@ pub fn engine_thread(
                     tick_count = 0;
                     time_window = Instant::now();
                 }
+
+                let interval = tick_interval(config.target_tps);
+                if let Some(remaining) = interval.checked_sub(tick_start.elapsed()) {
+                    thread::sleep(remaining);
+                }
             }
             print_info!("SHUTDOWN");
 
@@ -214,4 +225,24 @@ pub fn engine_thread(
         voxel_collider: collider_render,
         mesh_updates: mesh_updates_rx,
     })
+}
+
+fn tick_interval(target_tps: f64) -> Duration {
+    if target_tps > 0.0 {
+        Duration::try_from_secs_f64(target_tps.recip()).unwrap_or_default()
+    } else {
+        Duration::ZERO
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_ticks_per_second_to_a_tick_interval() {
+        assert_eq!(tick_interval(4.0), Duration::from_millis(250));
+        assert_eq!(tick_interval(0.5), Duration::from_secs(2));
+        assert_eq!(tick_interval(0.0), Duration::ZERO);
+    }
 }

@@ -1,18 +1,18 @@
-full-detail-distance = 500.0
-full-detail-generation-distance = 500.0
+full-detail-distance = 500
+full-detail-generation-distance = 500
 task-cancelation-lod-threshold = 2
-render-distance = 7_500.0
+render-distance = 7500
 max-chunks = 100_000
 
 print-tps = true
-print-tps-per = 5.0
-target-tps = 1.0
+print-tps-per = 5
+target-tps = 1
 
-starting-pos = [-17252.209, +4873.935, +8548.131]
+starting-pos = [0, 200, 0] # [-17252.209, +4873.935, +8548.131]
 fov = 1.04719755
 near-plane = 0.3
 
-gpu-mesh-upload-time = 1.0
+gpu-mesh-upload-time = 1
 
 worker-count = 5
 
@@ -23,14 +23,13 @@ mesh-queue-cap = 100_000
 chunk-queue-cap = 100_000
 collider-queue-cap = 100_000
 solid-map-queue-cap = 100_000
-config-sender-cap = 64
 
 [camera]
-drag = 1.0
+drag = 1
 voxel-friction = 0.3
-jump-impulse = 12.0
+jump-impulse = 12
 gravity = 29.43
-standart-speed = 50.0
-max-speed = 1000.0
+standart-speed = 50
+max-speed = 1000
 acc-change-sensitivity = 1.5
 sensitivity = 0.0025

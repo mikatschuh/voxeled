@@ -1,15 +1,19 @@
+use std::{fs, time::Instant};
+
 use glam::{Vec2, Vec3};
 use input::InputEventCollector;
 use winit::{dpi::PhysicalSize, event::Event, event_loop::EventLoopWindowTarget};
 
 use crate::{
-    config::{Config, LiveConfig},
-    event_loop::make_window,
+    config::{Config, ConfigFile, LiveConfig, send_pending_config},
+    event_loop::{EventHandler, make_window},
     gpu::{projection::View, window::Window},
+    hot_reload::HotReload,
 };
 use voxine::{
     ComposableGenerator, DeltaTimeMeter, Frustum, Gen2D, Gen3D, Noise,
-    cam_controller::CamController, physics::Aabb,
+    cam_controller::{CamController, CameraConfig},
+    physics::Aabb,
 };
 
 mod config;
@@ -17,25 +21,27 @@ mod config;
 mod error;
 mod event_loop;
 mod gpu;
+mod hot_reload;
 #[allow(unused)]
 mod playground;
-
-const RENDER_DISTANCE: f32 = 200. / 32.;
 
 fn main() {
     env_logger::init(); // this logs error messages
 
-    make_window::<EventHandler>();
+    make_window::<State>();
 }
 
-struct EventHandler<'a> {
+struct State<'a> {
     delta_time: DeltaTimeMeter,
 
     gpu: gpu::Gpu<'a>,
 
     engine_channel: voxine::RenderThreadChannels,
     config: Config,
-    config_updates: rtrb::Consumer<LiveConfig>,
+
+    hot_reload: HotReload,
+    config_hash: blake3::Hash,
+    pending_config: Option<LiveConfig>,
 
     input_event_filter: InputEventCollector,
     frames_drawn: usize,
@@ -44,15 +50,12 @@ struct EventHandler<'a> {
     paused: bool,
 }
 
-impl event_loop::EventHandler<'static> for EventHandler<'static> {
+impl EventHandler<'static> for State<'static> {
     fn new(window: &'static winit::window::Window) -> Self {
-        let (config, config_updates) = voxine::config_loader::config_thread::<
-            config::ConfigFile,
-            config::Config,
-            LiveConfig,
-            config::Error,
-        >("config.toml".into())
-        .expect("config");
+        let root = std::env::current_dir().expect("working directory");
+        let hot_reload = HotReload::new(&root).expect("start hot reload watcher");
+        let (config, config_hash) =
+            ConfigFile::load(hot_reload.config_path()).expect("load startup config");
 
         let delta_time = DeltaTimeMeter::new();
 
@@ -61,9 +64,9 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
 
         Self {
             engine_channel: voxine::engine_thread(
-                config.clone().engine_config(),
+                config.engine_config(),
                 CamController::new(
-                    Vec3::Y * 200., //Vec3::from_array(config.starting_pos),
+                    Vec3::from_array(config.starting_pos),
                     0.,
                     0.,
                     true,
@@ -103,6 +106,10 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
                 &config,
             )),
 
+            hot_reload,
+            config_hash,
+            pending_config: None,
+
             input_event_filter: input::InputEventCollector::new().expect("input event filter"),
             frames_drawn: 0,
             change_mesh: true,
@@ -110,7 +117,6 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
             paused: false,
             delta_time,
             config,
-            config_updates,
         }
     }
 
@@ -130,19 +136,7 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
     ) {
         self.delta_time.update();
 
-        let camera_config = if let Ok(config_update) = self.config_updates.pop() {
-            self.config.update(config_update.clone());
-            let camera = config_update.camera.clone();
-            self.engine_channel
-                .updates
-                .push(voxine::Update::ConfigUpdate {
-                    update: config_update.engine_config_update(),
-                })
-                .expect("update");
-            Some(camera)
-        } else {
-            None
-        };
+        let camera_config = self.poll_hot_reload();
 
         let delta_seconds = self.delta_time.reader().get_f32();
         let (vectors, input_map) = self.input_event_filter.get(delta_seconds);
@@ -269,11 +263,48 @@ impl event_loop::EventHandler<'static> for EventHandler<'static> {
     }
 }
 
-impl Drop for EventHandler<'_> {
+impl State<'_> {
+    fn poll_hot_reload(&mut self) -> Option<CameraConfig> {
+        let requests = self.hot_reload.poll(Instant::now());
+
+        if requests.config {
+            let path = self.hot_reload.config_path();
+            match fs::read(path) {
+                Ok(data) => {
+                    let hash = blake3::hash(&data);
+                    if hash != self.config_hash {
+                        self.config_hash = hash;
+                        match ConfigFile::parse(&data) {
+                            Ok(config) => self.pending_config = Some(config.live()),
+                            Err(error) => log::warn!("Reloading {}: {error}", path.display()),
+                        }
+                    }
+                }
+                Err(error) => log::warn!("Reloading {}: {error}", path.display()),
+            }
+        }
+
+        if requests.shader {
+            match pollster::block_on(self.gpu.reload_shader()) {
+                Ok(()) => log::info!("Reloaded shaders"),
+                Err(error) => log::warn!("Reloading shaders: {error}"),
+            }
+        }
+
+        let update =
+            send_pending_config(&mut self.pending_config, &mut self.engine_channel.updates)?;
+        let camera = update.camera.clone();
+        self.config.update(update);
+        log::info!("Reloaded config.toml");
+        Some(camera)
+    }
+}
+
+impl Drop for State<'_> {
     fn drop(&mut self) {
         self.engine_channel
             .updates
             .push(voxine::Update::ShutDown)
-            .unwrap()
+            .unwrap();
     }
 }
