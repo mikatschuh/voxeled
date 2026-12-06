@@ -123,6 +123,12 @@ impl ConfigFile {
             solid_map_queue_cap,
         } = self;
 
+        if !render_distance.is_finite() {
+            return Err(Error {
+                msg: "render-distance must be finite".to_string(),
+            });
+        }
+
         Ok(Config {
             full_detail_distance,
             full_detail_generation_distance,
@@ -165,47 +171,62 @@ impl ConfigFile {
     }
 }
 
-impl Config {
-    pub fn live(self) -> LiveConfig {
-        let Config {
-            starting_pos: _,
-            fov: _,
-            near_plane: _,
-            worker_count: _,
-            task_queue_cap: _,
-            engine_worker_config_queue_cap: _,
-            discarded_tasks_queue_cap: _,
-            mesh_queue_cap: _,
-            chunk_queue_cap: _,
-            collider_queue_cap: _,
-            solid_map_queue_cap: _,
+impl From<&Config> for LiveConfig {
+    fn from(value: &Config) -> Self {
+        Self {
+            full_detail_distance: value.full_detail_distance,
+            full_detail_generation_distance: value.full_detail_generation_distance,
+            task_cancelation_lod_threshold: value.task_cancelation_lod_threshold,
+            render_distance: value.render_distance,
+            max_chunks: value.max_chunks,
 
-            full_detail_distance,
-            full_detail_generation_distance,
-            task_cancelation_lod_threshold,
-            render_distance,
-            max_chunks,
-            print_tps_per,
-            target_tps,
-            camera,
-            gpu_mesh_upload_time,
-        } = self;
+            print_tps_per: value.print_tps_per,
+            target_tps: value.target_tps,
 
-        LiveConfig {
-            full_detail_distance,
-            full_detail_generation_distance,
-            task_cancelation_lod_threshold,
-            render_distance,
-            max_chunks,
-
-            print_tps_per,
-            target_tps,
-
-            camera,
-            gpu_mesh_upload_time,
+            camera: value.camera.clone(),
+            gpu_mesh_upload_time: value.gpu_mesh_upload_time,
         }
     }
+}
 
+impl From<&Config> for EngineConfig {
+    fn from(value: &Config) -> Self {
+        Self {
+            full_detail_distance: value.full_detail_generation_distance / 32.,
+            task_cancelation_lod_threshold: value.task_cancelation_lod_threshold,
+            total_generation_distance: value.render_distance / 32.,
+            max_chunks: value.max_chunks,
+
+            print_tps_per: value.print_tps_per,
+            target_tps: value.target_tps,
+
+            worker_count: value.worker_count,
+
+            task_queue_cap: value.task_queue_cap,
+            engine_worker_config_queue_cap: value.engine_worker_config_queue_cap,
+            discarded_tasks_queue_cap: value.discarded_tasks_queue_cap,
+            mesh_queue_cap: value.mesh_queue_cap,
+            chunk_queue_cap: value.chunk_queue_cap,
+            collider_queue_cap: value.collider_queue_cap,
+            solid_map_queue_cap: value.solid_map_queue_cap,
+        }
+    }
+}
+
+impl From<&LiveConfig> for voxine::config::ConfigUpdate {
+    fn from(value: &LiveConfig) -> Self {
+        Self {
+            full_detail_distance: value.full_detail_generation_distance / 32.,
+            task_cancelation_lod_threshold: value.task_cancelation_lod_threshold,
+            total_generation_distance: value.render_distance / 32.,
+            max_chunks: value.max_chunks,
+            print_tps_per: value.print_tps_per,
+            target_tps: value.target_tps,
+        }
+    }
+}
+
+impl Config {
     pub fn update(&mut self, update: LiveConfig) {
         let LiveConfig {
             full_detail_distance,
@@ -229,48 +250,13 @@ impl Config {
         self.camera = camera;
         self.gpu_mesh_upload_time = gpu_mesh_upload_time;
     }
-
-    pub fn engine_config(&self) -> EngineConfig {
-        EngineConfig {
-            full_detail_distance: self.full_detail_generation_distance / 32.,
-            task_cancelation_lod_threshold: self.task_cancelation_lod_threshold,
-            total_generation_distance: self.render_distance / 32.,
-            max_chunks: self.max_chunks,
-
-            print_tps_per: self.print_tps_per,
-            target_tps: self.target_tps,
-
-            worker_count: self.worker_count,
-
-            task_queue_cap: self.task_queue_cap,
-            engine_worker_config_queue_cap: self.engine_worker_config_queue_cap,
-            discarded_tasks_queue_cap: self.discarded_tasks_queue_cap,
-            mesh_queue_cap: self.mesh_queue_cap,
-            chunk_queue_cap: self.chunk_queue_cap,
-            collider_queue_cap: self.collider_queue_cap,
-            solid_map_queue_cap: self.solid_map_queue_cap,
-        }
-    }
-}
-
-impl LiveConfig {
-    pub fn engine_config_update(&self) -> voxine::config::ConfigUpdate {
-        voxine::config::ConfigUpdate {
-            full_detail_distance: self.full_detail_generation_distance / 32.,
-            task_cancelation_lod_threshold: self.task_cancelation_lod_threshold,
-            total_generation_distance: self.render_distance / 32.,
-            max_chunks: self.max_chunks,
-            print_tps_per: self.print_tps_per,
-            target_tps: self.target_tps,
-        }
-    }
 }
 
 pub fn send_pending_config(
     pending: &mut Option<LiveConfig>,
     updates: &mut rtrb::Producer<voxine::Update>,
 ) -> Option<LiveConfig> {
-    let update = pending.as_ref()?.engine_config_update();
+    let update = pending.as_ref()?.into();
     updates.push(voxine::Update::ConfigUpdate { update }).ok()?;
     pending.take()
 }
@@ -285,7 +271,7 @@ mod tests {
         assert!(updates.push(voxine::Update::ShutDown).is_ok());
 
         let data = include_bytes!("../../config.toml");
-        let mut pending = Some(ConfigFile::parse(data).unwrap().live());
+        let mut pending: Option<LiveConfig> = Some((&ConfigFile::parse(data).unwrap()).into());
         let target_tps = pending.as_ref().unwrap().target_tps;
 
         assert!(send_pending_config(&mut pending, &mut updates).is_none());

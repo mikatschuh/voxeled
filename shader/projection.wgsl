@@ -1,5 +1,6 @@
 struct CameraUniform {
-    view_proj: mat4x4<f32>
+    view_proj: mat4x4<f32>,
+    near_plane: f32,
 };
 struct ChunkMetadata {
     pos_lod: vec4<i32>,

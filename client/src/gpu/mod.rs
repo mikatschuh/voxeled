@@ -24,6 +24,7 @@ pub mod texture_set;
 pub mod window;
 
 pub use shader::ShaderReloadError;
+pub(crate) use shader::ShaderSettings;
 
 /// Ein Drawer. Der Drawer ist der Zugang zur Graphikkarte. Er ist an ein Fenster genüpft.
 pub struct Gpu<'a> {
@@ -52,7 +53,7 @@ pub struct Gpu<'a> {
 
     // camera
     proj: Projection,
-    view_proj_buffer: wgpu::Buffer,
+    camera_buffer: wgpu::Buffer,
 
     // Asset things:
     vertices_per_face: u32,
@@ -61,6 +62,14 @@ pub struct Gpu<'a> {
     mesh_map: HashMap<voxine::ChunkID, ([u64; 6], u64, gpu_allocator::SlotID)>,
     frustum_allocs: voxine::FrustumAllocations,
     perf_stats: PerformanceStats,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Zeroable, bytemuck::Pod)]
+struct CameraUniform {
+    view_proj: [[f32; 4]; 4],
+    near_plane: f32,
+    padding: [f32; 3],
 }
 
 #[repr(C)]
@@ -165,7 +174,7 @@ impl<'a> Gpu<'a> {
 
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Camera Buffer"),
-            size: std::mem::size_of::<[[f32; 4]; 4]>() as u64,
+            size: std::mem::size_of::<CameraUniform>() as u64,
             mapped_at_creation: false,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -174,7 +183,7 @@ impl<'a> Gpu<'a> {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 entries: &[wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -260,6 +269,7 @@ impl<'a> Gpu<'a> {
                 bind_group_layouts: &[
                     &render_target_bind_group_layout,
                     &depth_texture_bind_group_layout,
+                    &camera_bind_group_layout,
                 ],
                 push_constant_ranges: &[],
             });
@@ -268,6 +278,7 @@ impl<'a> Gpu<'a> {
             &render_pipeline_layout,
             &post_processing_pipeline_layout,
             surface_config.format,
+            ShaderSettings::from(config),
         )
         .await
         .expect("load startup shaders");
@@ -345,18 +356,22 @@ impl<'a> Gpu<'a> {
             render_target_bind_group_layout,
             device,
             config: surface_config,
-            view_proj_buffer: camera_buffer,
+            camera_buffer,
             vertices_per_face: 4,
             perf_stats: PerformanceStats::new(),
         }
     }
     /// Reloads the WGSL files and replaces both pipelines on success.
-    pub async fn reload_shader(&mut self) -> Result<(), ShaderReloadError> {
+    pub(crate) async fn reload_shader(
+        &mut self,
+        settings: ShaderSettings,
+    ) -> Result<(), ShaderReloadError> {
         (self.render_pipeline, self.post_processing_pipeline) = Self::load_pipelines(
             &self.device,
             &self.render_pipeline_layout,
             &self.post_processing_pipeline_layout,
             self.config.format,
+            settings,
         )
         .await?;
         Ok(())
@@ -367,8 +382,9 @@ impl<'a> Gpu<'a> {
         render_pipeline_layout: &wgpu::PipelineLayout,
         post_processing_pipeline_layout: &wgpu::PipelineLayout,
         format: wgpu::TextureFormat,
+        settings: ShaderSettings,
     ) -> Result<(wgpu::RenderPipeline, wgpu::RenderPipeline), ShaderReloadError> {
-        let source = shader::make_shader(Path::new("./shader"))?;
+        let source = shader::make_shader(Path::new("./shader"), settings)?;
 
         device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         device.push_error_scope(wgpu::ErrorFilter::Internal);
@@ -554,13 +570,14 @@ impl<'a> Gpu<'a> {
         self.surface.configure(&self.device, &self.config);
     }
 
-    /// Eine Funktion um den Status Quo zu verändern.
     pub fn update_view(&mut self, view: View) {
-        self.queue.write_buffer(
-            &self.view_proj_buffer,
-            0,
-            bytemuck::cast_slice(&self.proj.calc_matrix(view)),
-        );
+        let camera = CameraUniform {
+            view_proj: self.proj.calc_matrix(view),
+            near_plane: self.proj.znear,
+            padding: [0.0; 3],
+        };
+        self.queue
+            .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
     }
 
     pub fn update_mesh(
@@ -753,6 +770,7 @@ impl<'a> Gpu<'a> {
             post_process_pass.set_pipeline(&self.post_processing_pipeline);
             post_process_pass.set_bind_group(0, &self.render_target_bind_group, &[]); // Die Szene als Textur-Input
             post_process_pass.set_bind_group(1, &self.depth_texture_bind_group, &[]);
+            post_process_pass.set_bind_group(2, &self.camera_bind_group, &[]);
             post_process_pass.draw(0..6, 0..1); // Fullscreen-Quad mit 6 Vertices
         }
         self.perf_stats

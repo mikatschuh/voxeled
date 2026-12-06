@@ -7,7 +7,7 @@ use winit::{dpi::PhysicalSize, event::Event, event_loop::EventLoopWindowTarget};
 use crate::{
     config::{Config, ConfigFile, LiveConfig, send_pending_config},
     event_loop::{EventHandler, make_window},
-    gpu::{projection::View, window::Window},
+    gpu::{ShaderSettings, projection::View, window::Window},
     hot_reload::HotReload,
 };
 use voxine::{
@@ -64,7 +64,7 @@ impl EventHandler<'static> for State<'static> {
 
         Self {
             engine_channel: voxine::engine_thread(
-                config.engine_config(),
+                (&config).into(),
                 CamController::new(
                     Vec3::from_array(config.starting_pos),
                     0.,
@@ -275,7 +275,7 @@ impl State<'_> {
                     if hash != self.config_hash {
                         self.config_hash = hash;
                         match ConfigFile::parse(&data) {
-                            Ok(config) => self.pending_config = Some(config.live()),
+                            Ok(config) => self.pending_config = Some((&config).into()),
                             Err(error) => log::warn!("Reloading {}: {error}", path.display()),
                         }
                     }
@@ -284,19 +284,26 @@ impl State<'_> {
             }
         }
 
-        if requests.shader {
-            match pollster::block_on(self.gpu.reload_shader()) {
+        let previous_settings = ShaderSettings::from(&self.config);
+        let camera =
+            send_pending_config(&mut self.pending_config, &mut self.engine_channel.updates).map(
+                |update| {
+                    let camera = update.camera.clone();
+                    self.config.update(update);
+                    log::info!("Reloaded config.toml");
+                    camera
+                },
+            );
+
+        let settings = ShaderSettings::from(&self.config);
+        if requests.shader || settings != previous_settings {
+            match pollster::block_on(self.gpu.reload_shader(settings)) {
                 Ok(()) => log::info!("Reloaded shaders"),
                 Err(error) => log::warn!("Reloading shaders: {error}"),
             }
         }
 
-        let update =
-            send_pending_config(&mut self.pending_config, &mut self.engine_channel.updates)?;
-        let camera = update.camera.clone();
-        self.config.update(update);
-        log::info!("Reloaded config.toml");
-        Some(camera)
+        camera
     }
 }
 

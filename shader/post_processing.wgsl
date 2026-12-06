@@ -26,16 +26,22 @@ struct PostProcessingOutput {
 @group(1) @binding(0) var depth_img: texture_depth_2d;
 @group(1) @binding(1) var depth_img_s: sampler;
 
+@group(2) @binding(0) var<uniform> post_camera: CameraUniform;
+
 @fragment fn post_processing(in: PostProcessingOutput) -> @location(0) vec4<f32> {
     let pos = in.tex_coords;
     let depth_sample = textureSample(depth_img, depth_img_s, pos);
-    let depth = linearize_depth(1. - depth_sample, 0.1, 10000.0);
+    let depth = linearize_depth(depth_sample);
     let color = textureSample(prev_img, prev_img_s, pos).rgb;
 
     return vec4<f32>(apply_effects(pos, color, depth), 1.0);
 }
 
-fn linearize_depth(depth: f32, near: f32, far: f32) -> f32 {
-    // WGPU uses 0..1 NDC depth (D3D/Vulkan), so no remap to [-1,1].
-    return (near * far) / (far - depth * (far - near)); // view-space distance
+fn linearize_depth(depth: f32) -> f32 {
+    // Infinite reversed-Z maps geometry to 0.5 + near / (2 * view_depth).
+    // At or below the projection's far limit, clamp to full fog.
+    if depth <= 0.5 {
+        return FOG_END;
+    }
+    return post_camera.near_plane / (2.0 * depth - 1.0);
 }

@@ -5,6 +5,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::config::Config;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct ShaderSettings {
+    render_distance: f32,
+}
+
+impl From<&Config> for ShaderSettings {
+    fn from(config: &Config) -> Self {
+        Self {
+            render_distance: config.render_distance,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum ShaderReloadError {
     Read { path: PathBuf, source: io::Error },
@@ -31,8 +46,12 @@ impl Error for ShaderReloadError {
 
 pub(super) fn make_shader(
     path: &Path,
+    settings: ShaderSettings,
 ) -> Result<wgpu::ShaderModuleDescriptor<'static>, ShaderReloadError> {
-    let mut shader_code = String::new();
+    let mut shader_code = format!(
+        "const RENDER_DISTANCE: f32 = {:?};\n",
+        settings.render_distance,
+    );
     collect_shader(path, &mut shader_code)?;
     Ok(wgpu::ShaderModuleDescriptor {
         label: None,
@@ -82,12 +101,19 @@ mod tests {
     fn loads_nested_wgsl_helpers() {
         let root = shader_directory();
         let helper = fs::read_to_string(root.join("helpers/sdfs.wgsl")).unwrap();
-        let shader = make_shader(&root).unwrap();
+        let shader = make_shader(
+            &root,
+            ShaderSettings {
+                render_distance: 7500.5,
+            },
+        )
+        .unwrap();
         let wgpu::ShaderSource::Wgsl(source) = shader.source else {
             panic!("expected WGSL source");
         };
 
         assert!(!helper.is_empty());
+        assert!(source.starts_with("const RENDER_DISTANCE: f32 = 7500.5;\n"));
         assert!(source.contains(&helper));
         assert!(source.contains("fn vs_main"));
     }
@@ -98,7 +124,12 @@ mod tests {
         let Err(ShaderReloadError::Read {
             path: reported_path,
             source,
-        }) = make_shader(&path)
+        }) = make_shader(
+            &path,
+            ShaderSettings {
+                render_distance: 7500.0,
+            },
+        )
         else {
             panic!("expected a shader read error");
         };
