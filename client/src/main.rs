@@ -13,6 +13,7 @@ use crate::{
 use voxine::{
     ComposableGenerator, DeltaTimeMeter, Frustum, Gen2D, Gen3D, Noise,
     cam_controller::{CamController, CameraConfig},
+    config::EngineConfig,
     physics::Aabb,
 };
 
@@ -64,7 +65,7 @@ impl EventHandler<'static> for State<'static> {
 
         Self {
             engine_channel: voxine::engine_thread(
-                (&config).into(),
+                EngineConfig::from(&config),
                 CamController::new(
                     Vec3::from_array(config.starting_pos),
                     0.,
@@ -275,7 +276,7 @@ impl State<'_> {
                     if hash != self.config_hash {
                         self.config_hash = hash;
                         match ConfigFile::parse(&data) {
-                            Ok(config) => self.pending_config = Some((&config).into()),
+                            Ok(config) => self.pending_config = Some(LiveConfig::from(&config)),
                             Err(error) => log::warn!("Reloading {}: {error}", path.display()),
                         }
                     }

@@ -38,11 +38,26 @@ pub struct ConfigUpdate {
     pub target_tps: f64,
 }
 
-impl ConfigUpdate {
-    pub fn worker_config(&self) -> WorkerConfig {
-        WorkerConfig {
-            task_cancelation_lod_threshold: self.task_cancelation_lod_threshold,
-            full_detail_distance: self.full_detail_distance,
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkerConfig {
+    pub task_cancelation_lod_threshold: u16,
+    pub full_detail_distance: f32,
+}
+
+impl From<&ConfigUpdate> for WorkerConfig {
+    fn from(value: &ConfigUpdate) -> Self {
+        Self {
+            task_cancelation_lod_threshold: value.task_cancelation_lod_threshold,
+            full_detail_distance: value.full_detail_distance,
+        }
+    }
+}
+
+impl From<&EngineConfig> for WorkerConfig {
+    fn from(value: &EngineConfig) -> Self {
+        Self {
+            task_cancelation_lod_threshold: value.task_cancelation_lod_threshold,
+            full_detail_distance: value.full_detail_distance,
         }
     }
 }
@@ -66,17 +81,4 @@ impl EngineConfig {
         self.print_tps_per = print_tps_per;
         self.target_tps = target_tps;
     }
-
-    pub fn worker_config(&self) -> WorkerConfig {
-        WorkerConfig {
-            task_cancelation_lod_threshold: self.task_cancelation_lod_threshold,
-            full_detail_distance: self.full_detail_distance,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct WorkerConfig {
-    pub task_cancelation_lod_threshold: u16,
-    pub full_detail_distance: f32,
 }

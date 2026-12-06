@@ -13,7 +13,7 @@ use crate::{
     Chunk, ComposableGenerator, MeshReceiver,
     cam_controller::CamController,
     chunk::ChunkID,
-    config::{ConfigUpdate, EngineConfig},
+    config::{ConfigUpdate, EngineConfig, WorkerConfig},
     flood_fill::{SphereGeneratorAllocations, chunk_neighbors},
     mesh::MeshUpload,
     meshing::{BitMap2D, BitMap3D},
@@ -74,7 +74,7 @@ pub fn engine_thread(
                 mpsc::new::<(ChunkID, Box<[BitMap2D; 6]>)>(config.solid_map_queue_cap);
 
             let threadpool = Threadpool::new(worker_count, |_| worker::Context {
-                config: config.worker_config(),
+                config: WorkerConfig::from(&config),
                 config_queue: working_class.add_config_queue(config.engine_worker_config_queue_cap),
 
                 task_queues: working_class.add_task_queues(config.task_queue_cap, MAX_LOD),
@@ -126,8 +126,9 @@ pub fn engine_thread(
                             {
                                 players_last_pos = None;
                             }
-                            if config.worker_config() != update.worker_config() {
-                                working_class.submit_config_update(update.worker_config());
+                            let new_worker_config = WorkerConfig::from(&update);
+                            if new_worker_config != WorkerConfig::from(&config) {
+                                working_class.submit_config_update(new_worker_config);
                             }
                             config.update(update);
                         }
