@@ -1,7 +1,7 @@
 full-detail-distance = 500
 full-detail-generation-distance = 500
 task-cancelation-lod-threshold = 2
-render-distance = 7500
+render-distance = 2500
 max-chunks = 100_000
 
 print-tps = true
@@ -31,5 +31,5 @@ jump-impulse = 12
 gravity = 29.43
 standart-speed = 50
 max-speed = 1000
-acc-change-sensitivity = 1.5
+acc-change-sensitivity = 10
 sensitivity = 0.0025

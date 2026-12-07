@@ -2,6 +2,8 @@ use gilrs::Gilrs;
 use glam::{Vec2, Vec3};
 use winit::event::Event;
 
+#[cfg(target_os = "macos")]
+use crate::wheel::MouseWheel;
 use crate::{error::InputResult, gamepad::GamepadState, keyboard::KeyboardState, settings::KeyMap};
 
 mod error;
@@ -9,13 +11,17 @@ mod gamepad;
 mod keyboard;
 mod primitive;
 mod settings;
+#[cfg(target_os = "macos")]
+mod wheel;
 
-pub struct InputEventCollector {
+pub struct InputEvents {
     keyboard_state: KeyboardState,
     gamepad_state: GamepadState,
 
     key_map: KeyMap,
     input_map: InputMap,
+    #[cfg(target_os = "macos")]
+    wheel: Option<wheel::MouseWheel>,
 
     gilrs: Gilrs,
 }
@@ -53,20 +59,24 @@ pub struct InputMap {
     pub space_double_press: bool,
 }
 
-impl InputEventCollector {
+impl InputEvents {
     pub fn new() -> InputResult<Self> {
-        Ok(InputEventCollector {
+        Ok(InputEvents {
             keyboard_state: KeyboardState::default(),
             gamepad_state: GamepadState::default(),
 
             key_map: KeyMap::from_file("keymap.json")?,
             input_map: InputMap::default(),
+            #[cfg(target_os = "macos")]
+            wheel: wheel::MouseWheel::open()
+                .map_err(|error| eprintln!("{error}"))
+                .ok(),
 
             gilrs: Gilrs::new().expect("Gilrs"),
         })
     }
 
-    pub fn process_input_event(
+    pub fn process_winit_event(
         &mut self,
         event: &Event<()>,
         own_window_id: winit::window::WindowId,
@@ -81,15 +91,32 @@ impl InputEventCollector {
     }
 
     pub fn get(&self, delta_seconds: f32) -> (Vectors, &InputMap) {
+        let keyboard = self.keyboard_state.vectors();
+        #[cfg(target_os = "macos")]
+        let keyboard = Vectors {
+            scrolling: self
+                .wheel
+                .as_ref()
+                .map_or(0.0, wheel::MouseWheel::adjustment),
+            ..keyboard
+        };
         (
-            self.keyboard_state
-                .vectors()
-                .combine(self.gamepad_state.vectors(delta_seconds)),
+            keyboard.combine(self.gamepad_state.vectors(delta_seconds)),
             &self.input_map,
         )
     }
 
+    pub fn set_mouse_wheel_active(&self, _active: bool) {
+        #[cfg(target_os = "macos")]
+        if let Some(wheel) = &self.wheel {
+            wheel.set_active(_active);
+        }
+    }
+
     pub fn end_frame(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.wheel.as_ref().map(MouseWheel::clear);
+
         self.keyboard_state.end_frame();
         self.input_map = InputMap::default();
     }

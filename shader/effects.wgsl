@@ -1,7 +1,7 @@
 const SKY_COLOR: vec3<f32> = vec3(0.1, 0.3, 0.5);
 
 const FOG_END: f32 = max(RENDER_DISTANCE, 1.0) * (2.0 / 3.0);
-const FOG_START: f32 = FOG_END * 0.125;
+const FOG_START: f32 = FOG_END * 0.1;
 
 fn apply_effects(pos: vec2<f32>, color: vec3<f32>, depth: f32) -> vec3<f32> {
     let anti_aliased = fxaa(pos, color);

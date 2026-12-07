@@ -13,8 +13,11 @@ pub struct KeyMap {
     pub up: KeyCode,
     pub down: KeyCode,
 
+    #[cfg(not(target_os = "macos"))]
     pub touchpad_scroll_sensitivity: f32,
+    #[cfg(not(target_os = "macos"))]
     pub touchpad_invert_x: bool,
+    #[cfg(not(target_os = "macos"))]
     pub touchpad_invert_y: bool,
 }
 
@@ -27,8 +30,11 @@ struct ReMaps {
     down: Option<String>,
     up: Option<String>,
 
+    #[cfg(not(target_os = "macos"))]
     touchpad_scroll_sensitivity: Option<f32>,
+    #[cfg(not(target_os = "macos"))]
     touchpad_invert_x: Option<bool>,
+    #[cfg(not(target_os = "macos"))]
     touchpad_invert_y: Option<bool>,
 }
 
@@ -47,8 +53,11 @@ impl KeyMap {
             up: str_to_keycode(re_maps.up.as_deref().unwrap_or("Space"))?,
             down: str_to_keycode(re_maps.down.as_deref().unwrap_or("Shift"))?,
 
+            #[cfg(not(target_os = "macos"))]
             touchpad_scroll_sensitivity: re_maps.touchpad_scroll_sensitivity.unwrap_or(1.),
+            #[cfg(not(target_os = "macos"))]
             touchpad_invert_x: re_maps.touchpad_invert_x.unwrap_or(false),
+            #[cfg(not(target_os = "macos"))]
             touchpad_invert_y: re_maps.touchpad_invert_y.unwrap_or(false),
         })
     }

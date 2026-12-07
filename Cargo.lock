@@ -1135,6 +1135,8 @@ version = "0.1.0"
 dependencies = [
  "gilrs",
  "glam",
+ "objc2-core-foundation",
+ "objc2-io-kit",
  "serde",
  "serde_json",
  "winit",

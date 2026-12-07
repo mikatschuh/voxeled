@@ -38,7 +38,7 @@ impl Default for InputState {
 
 #[allow(dead_code)]
 impl InputState {
-    pub(super) fn frame_done(&mut self) {
+    pub(super) fn end_frame(&mut self) {
         self.state = match self.state {
             FrameState::JustPressed => FrameState::Pressed,
             FrameState::JustReleased => FrameState::Released,

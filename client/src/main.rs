@@ -1,7 +1,7 @@
 use std::{fs, time::Instant};
 
 use glam::{Vec2, Vec3};
-use input::InputEventCollector;
+use input::InputEvents;
 use winit::{dpi::PhysicalSize, event::Event, event_loop::EventLoopWindowTarget};
 
 use crate::{
@@ -44,7 +44,7 @@ struct State<'a> {
     config_hash: blake3::Hash,
     pending_config: Option<LiveConfig>,
 
-    input_event_filter: InputEventCollector,
+    input_events: InputEvents,
     frames_drawn: usize,
     change_mesh: bool,
     toggle_impl: bool,
@@ -59,6 +59,8 @@ impl EventHandler<'static> for State<'static> {
             ConfigFile::load(hot_reload.config_path()).expect("load startup config");
 
         let delta_time = DeltaTimeMeter::new();
+        let input_event_filter = InputEvents::new().expect("input event filter");
+        input_event_filter.set_mouse_wheel_active(window.has_focus());
 
         let seed: u64 = 0x21b9_cabc_bf21_272e; // 0x6bfb_9999_77f4_cd52;
         println!("world seed: {:16x}", seed);
@@ -111,7 +113,7 @@ impl EventHandler<'static> for State<'static> {
             config_hash,
             pending_config: None,
 
-            input_event_filter: input::InputEventCollector::new().expect("input event filter"),
+            input_events: input_event_filter,
             frames_drawn: 0,
             change_mesh: true,
             toggle_impl: true,
@@ -122,12 +124,11 @@ impl EventHandler<'static> for State<'static> {
     }
 
     fn handle_input_event(&mut self, event: &Event<()>, own_window_id: winit::window::WindowId) {
-        self.input_event_filter
-            .process_input_event(event, own_window_id);
+        self.input_events.process_winit_event(event, own_window_id);
     }
 
     fn poll_gamepad(&mut self, focused: bool) {
-        self.input_event_filter.poll_gamepad(focused);
+        self.input_events.poll_gamepad(focused);
     }
 
     fn generate_frame(
@@ -140,10 +141,11 @@ impl EventHandler<'static> for State<'static> {
         let camera_config = self.poll_hot_reload();
 
         let delta_seconds = self.delta_time.reader().get_f32();
-        let (vectors, input_map) = self.input_event_filter.get(delta_seconds);
+        let (vectors, input_map) = self.input_events.get(delta_seconds);
 
         if input_map.pause && window.focused() {
             self.paused = !self.paused;
+            self.input_events.set_mouse_wheel_active(!self.paused);
             window.set_cursor_captured(window.focused() && !self.paused);
         }
         if input_map.remesh {
@@ -244,7 +246,7 @@ impl EventHandler<'static> for State<'static> {
 
         self.gpu.draw(frustum, control_flow);
 
-        self.input_event_filter.end_frame();
+        self.input_events.end_frame();
         self.frames_drawn += 1;
     }
 
@@ -253,9 +255,11 @@ impl EventHandler<'static> for State<'static> {
     }
 
     fn window_focus_changed(&mut self, window: &Window<'static>) {
+        self.input_events
+            .set_mouse_wheel_active(window.focused() && !self.paused);
         window.set_cursor_captured(window.focused() && !self.paused);
         if !window.focused() {
-            self.input_event_filter.clear_keyboard_input();
+            self.input_events.clear_keyboard_input();
         }
     }
 

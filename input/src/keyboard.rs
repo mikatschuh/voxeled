@@ -1,15 +1,18 @@
 use std::time::{Duration, Instant};
 
 use glam::{Vec2, Vec3};
+#[cfg(not(target_os = "macos"))]
+use winit::event::MouseScrollDelta;
 use winit::{
     dpi::PhysicalPosition,
-    event::{DeviceEvent, Event, MouseScrollDelta, WindowEvent},
+    event::{DeviceEvent, Event, WindowEvent},
     keyboard::{KeyCode, PhysicalKey},
     window::WindowId,
 };
 
 use crate::{InputMap, Vectors, primitive::InputState, settings::KeyMap};
 
+#[cfg(not(target_os = "macos"))]
 const VEC32_ZERO: PhysicalPosition<f32> = PhysicalPosition::new(0., 0.);
 const VEC64_ZERO: PhysicalPosition<f64> = PhysicalPosition::new(0., 0.);
 pub const DOUBLE_CLICK_TIMESPAN: Duration = Duration::from_millis(500);
@@ -24,6 +27,7 @@ pub struct KeyboardState {
     down: bool,
 
     mouse_motion: Option<PhysicalPosition<f64>>,
+    #[cfg(not(target_os = "macos"))]
     mouse_wheel: Option<PhysicalPosition<f32>>,
 
     jump: InputState,
@@ -61,10 +65,10 @@ impl KeyboardState {
                 let mouse_motion = self.mouse_motion.unwrap_or(VEC64_ZERO);
                 Vec2::new(mouse_motion.x as f32, mouse_motion.y as f32)
             },
-            scrolling: {
-                let scrolling_motion = self.mouse_wheel.unwrap_or(VEC32_ZERO);
-                scrolling_motion.y
-            },
+            #[cfg(not(target_os = "macos"))]
+            scrolling: self.mouse_wheel.unwrap_or(VEC32_ZERO).y,
+            #[cfg(target_os = "macos")]
+            scrolling: 0.0,
         }
     }
 
@@ -86,101 +90,93 @@ impl KeyboardState {
                     self.mouse_motion.unwrap_or(VEC64_ZERO).y + delta.1,
                 ));
             }
-            Event::WindowEvent { window_id, event } if own_window_id == *window_id => match event {
-                WindowEvent::MouseWheel {
-                    delta: MouseScrollDelta::LineDelta(x, y),
-                    ..
-                } => {
-                    self.mouse_wheel = Some(PhysicalPosition::new(
-                        self.mouse_wheel.unwrap_or(VEC32_ZERO).x
-                            + *x * key_map.touchpad_scroll_sensitivity
-                                * if key_map.touchpad_invert_x { -1. } else { 1. },
-                        self.mouse_wheel.unwrap_or(VEC32_ZERO).y
-                            - *y * key_map.touchpad_scroll_sensitivity
-                                * if key_map.touchpad_invert_y { -1. } else { 1. },
-                    ))
+            #[cfg(not(target_os = "macos"))]
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::MouseWheel { delta, .. },
+            } if own_window_id == *window_id => {
+                let (x, y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (*x, *y),
+                    MouseScrollDelta::PixelDelta(delta) => (delta.x as f32, delta.y as f32),
+                };
+                let pending = self.mouse_wheel.unwrap_or(VEC32_ZERO);
+                let sensitivity = key_map.touchpad_scroll_sensitivity;
+                self.mouse_wheel = Some(PhysicalPosition::new(
+                    pending.x + x * sensitivity * if key_map.touchpad_invert_x { -1. } else { 1. },
+                    pending.y - y * sensitivity * if key_map.touchpad_invert_y { -1. } else { 1. },
+                ));
+            }
+            Event::WindowEvent {
+                window_id,
+                event:
+                    WindowEvent::KeyboardInput {
+                        event,
+                        is_synthetic,
+                        ..
+                    },
+            } if own_window_id == *window_id => {
+                let PhysicalKey::Code(key_code) = event.physical_key else {
+                    return;
+                };
+                let is_pressed = event.state.is_pressed();
+
+                if key_code == key_map.up && !is_synthetic {
+                    self.update_jump(input_map, is_pressed, event.repeat, Instant::now());
                 }
-                WindowEvent::MouseWheel {
-                    delta: MouseScrollDelta::PixelDelta(delta),
-                    ..
-                } => {
-                    self.mouse_wheel = Some(PhysicalPosition::new(
-                        self.mouse_wheel.unwrap_or(VEC32_ZERO).x
-                            + delta.x as f32
-                                * key_map.touchpad_scroll_sensitivity
-                                * if key_map.touchpad_invert_x { -1. } else { 1. },
-                        self.mouse_wheel.unwrap_or(VEC32_ZERO).y
-                            - delta.y as f32
-                                * key_map.touchpad_scroll_sensitivity
-                                * if key_map.touchpad_invert_y { -1. } else { 1. },
-                    ))
-                }
 
-                WindowEvent::KeyboardInput {
-                    event,
-                    is_synthetic,
-                    ..
-                } => {
-                    let key_code = match event.physical_key {
-                        PhysicalKey::Code(key_code) => key_code,
-                        _ => return,
-                    };
-                    let is_pressed = event.state.is_pressed();
-
-                    if key_code == key_map.up && !is_synthetic {
-                        self.update_jump(input_map, is_pressed, event.repeat, Instant::now());
-                    }
-
+                if is_pressed && !event.repeat {
                     match key_code {
-                        KeyCode::Escape if is_pressed && !event.repeat => {
+                        KeyCode::Escape => {
                             input_map.pause = true;
+                            return;
                         }
-                        KeyCode::KeyR if is_pressed => {
+                        KeyCode::KeyR => {
                             input_map.remesh = true;
                             return;
                         }
-                        KeyCode::Digit2 if is_pressed => {
+                        KeyCode::Digit2 => {
                             input_map.lod_up = true;
                             return;
                         }
-                        KeyCode::Digit1 if is_pressed => {
+                        KeyCode::Digit1 => {
                             input_map.lod_down = true;
                             return;
                         }
-                        KeyCode::KeyP if is_pressed => {
+                        KeyCode::KeyP => {
                             input_map.status = true;
                             return;
                         }
-                        KeyCode::KeyT if is_pressed => {
+                        KeyCode::KeyT => {
                             input_map.toggle_impl = true;
                             return;
                         }
-
                         _ => {}
                     }
-
-                    let movement_key = match key_code {
-                        _ if key_code == key_map.forward => &mut self.forward,
-                        _ if key_code == key_map.backwards => &mut self.backwards,
-                        _ if key_code == key_map.left => &mut self.left,
-                        _ if key_code == key_map.right => &mut self.right,
-                        _ if key_code == key_map.up => &mut self.up,
-                        _ if key_code == key_map.down => &mut self.down,
-                        _ => return,
-                    };
-
-                    *movement_key = is_pressed;
                 }
-                _ => {}
-            },
+
+                let movement_key = match key_code {
+                    _ if key_code == key_map.forward => &mut self.forward,
+                    _ if key_code == key_map.backwards => &mut self.backwards,
+                    _ if key_code == key_map.left => &mut self.left,
+                    _ if key_code == key_map.right => &mut self.right,
+                    _ if key_code == key_map.up => &mut self.up,
+                    _ if key_code == key_map.down => &mut self.down,
+                    _ => return,
+                };
+
+                *movement_key = is_pressed;
+            }
             _ => {}
         }
     }
 
     pub(super) fn end_frame(&mut self) {
         self.mouse_motion = None;
-        self.mouse_wheel = None;
-        self.jump.frame_done();
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.mouse_wheel = None;
+        }
+        self.jump.end_frame();
     }
 }
 
