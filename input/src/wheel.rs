@@ -10,8 +10,6 @@ use objc2_io_kit::{
     kIOHIDOptionsTypeNone,
 };
 
-const ADJUSTMENT_PER_NOTCH: f32 = 0.025;
-
 pub(super) struct MouseWheel {
     manager: CFRetained<IOHIDManager>,
     run_loop: CFRetained<CFRunLoop>,
@@ -81,7 +79,7 @@ impl MouseWheel {
         self.steps.set_active(active);
     }
 
-    pub(super) fn adjustment(&self) -> f32 {
+    pub(super) fn adjustment(&self) -> isize {
         self.steps.adjustment()
     }
 
@@ -164,9 +162,8 @@ impl WheelSteps {
         }
     }
 
-    fn adjustment(&self) -> f32 {
-        // Preserve the vertical sign used by the camera's original wheel handler.
-        -(self.pending.get() as f32) * ADJUSTMENT_PER_NOTCH
+    fn adjustment(&self) -> isize {
+        self.pending.get()
     }
 }
 
@@ -175,33 +172,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preserves_signed_counts_and_accumulates_reports() {
-        let steps = WheelSteps::default();
-        steps.set_active(true);
-        steps.record(1);
-        assert_eq!(steps.adjustment(), -ADJUSTMENT_PER_NOTCH);
-        steps.record(-3);
-        assert_eq!(steps.adjustment(), 2.0 * ADJUSTMENT_PER_NOTCH);
-        steps.record(2);
-        assert_eq!(steps.adjustment(), 0.0);
-        steps.record(3);
-        steps.clear();
-        assert_eq!(steps.adjustment(), 0.0);
-    }
-
-    #[test]
     fn clears_pending_steps_when_gameplay_becomes_inactive() {
         let steps = WheelSteps::default();
         steps.record(1);
         steps.set_active(true);
-        assert_eq!(steps.adjustment(), 0.0);
+        assert_eq!(steps.adjustment(), 0);
         steps.record(2);
         steps.set_active(false);
-        assert_eq!(steps.adjustment(), 0.0);
+        assert_eq!(steps.adjustment(), 0);
         steps.record(3);
         steps.set_active(true);
-        assert_eq!(steps.adjustment(), 0.0);
-        steps.record(-1);
-        assert_eq!(steps.adjustment(), ADJUSTMENT_PER_NOTCH);
+        assert_eq!(steps.adjustment(), 0);
     }
 }

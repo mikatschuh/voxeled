@@ -11,10 +11,8 @@ use crate::{
     hot_reload::HotReload,
 };
 use voxine::{
-    ComposableGenerator, DeltaTimeMeter, Frustum, Gen3D, Noise,
-    cam_controller::{CamController, CameraConfig},
-    config::EngineConfig,
-    physics::Aabb,
+    ComposableGenerator, DeltaTimeMeter, Frustum, Gen3D, Noise, cam_controller::CamController,
+    config::EngineConfig, physics::Aabb,
 };
 
 mod config;
@@ -73,8 +71,8 @@ impl EventHandler<'static> for State<'static> {
                     0.,
                     0.,
                     true,
+                    &config.camera,
                     delta_time.reader(),
-                    config.camera.clone(),
                 ),
                 ComposableGenerator::dirt(seed >> 31)
                     /* * ComposableGenerator::gen_2d(
@@ -141,24 +139,23 @@ impl EventHandler<'static> for State<'static> {
         self.delta_time.update();
         let delta_seconds = self.delta_time.reader().get_f32();
 
-        let camera_config = self.poll_hot_reload();
-
+        self.poll_hot_reload();
         self.input_events.poll_gamepad(window.focused());
-        let (vectors, input_map) = self.input_events.get(delta_seconds);
+
+        let input_map = self.input_events.input_map();
 
         if input_map.pause && window.focused() {
             self.paused = !self.paused;
             self.input_events.set_mouse_wheel_active(!self.paused);
             window.set_cursor_captured(window.focused() && !self.paused);
         }
-
         let frustum = {
             let mut camera = self.engine_channel.player.write();
-            if let Some(camera_config) = camera_config {
-                camera.update_config(camera_config)
-            }
 
             if !self.paused && window.focused() {
+                if input_map.free_cam {
+                    camera.toggle_free_cam();
+                }
                 if input_map.remesh {
                     self.change_mesh = !self.change_mesh;
                 }
@@ -166,32 +163,39 @@ impl EventHandler<'static> for State<'static> {
                     self.toggle_impl = !self.toggle_impl;
                 }
 
+                let scroll =
+                    self.input_events.scroll(3.) * self.config.camera.acc_change_sensitivity;
+                let turn = self.input_events.turn(delta_seconds, Vec2::splat(1200.0))
+                    * self.config.camera.sensitivity;
+
+                if turn != Vec2::ZERO {
+                    camera.rotate(Vec2::new(turn.x, -turn.y));
+                }
+                if scroll != 0. {
+                    camera.update_speed(scroll, &self.config.camera);
+                }
+
                 let prev_cam_pos = camera.pos();
-
-                if input_map.free_cam {
-                    camera.toggle_free_cam();
-                }
-
-                if vectors.turning_vector != Vec2::ZERO {
-                    camera.rotate_around_angle(vectors.turning_vector.x, -vectors.turning_vector.y);
-                }
-
-                if vectors.scrolling != 0. {
-                    camera.update_speed(vectors.scrolling);
-                }
-
                 let dt = camera.delta_time();
                 if dt.is_finite() && dt > 0.0 {
                     let voxels = self.engine_channel.voxel_collider.read();
-                    camera.add_input(vectors.movement_vector);
-                    if !camera.free_cam() {
-                        camera.apply_gravity();
-                        if input_map.jump && Aabb::player(camera.pos()).is_on_ground(&*voxels) {
-                            dbg!("jumped");
-                            camera.jump();
+                    if camera.free_cam() {
+                        camera.add_input(self.input_events.clamped_3d_input(), 1.);
+                    } else {
+                        let input_vector = self.input_events.clamped_2d_input();
+                        let input_vector = Vec3::new(input_vector.x, 0., input_vector.y);
+
+                        if Aabb::player(camera.pos()).is_on_ground(&*voxels) {
+                            camera.add_input(input_vector, 1.);
+                            if input_map.jump {
+                                camera.jump(self.config.camera.jump_impulse);
+                            }
+                        } else {
+                            camera.add_input(input_vector, 0.1);
+                            camera.apply_gravity(self.config.camera.gravity);
                         }
                     }
-                    camera.advance_pos(&*voxels, 0.04);
+                    camera.advance_pos(&*voxels, &self.config.camera);
                 }
 
                 if input_map.status {
@@ -263,7 +267,7 @@ impl EventHandler<'static> for State<'static> {
             .set_mouse_wheel_active(window.focused() && !self.paused);
         window.set_cursor_captured(window.focused() && !self.paused);
         if !window.focused() {
-            self.input_events.clear_keyboard_input();
+            self.input_events.clear_input();
         }
     }
 
@@ -273,7 +277,7 @@ impl EventHandler<'static> for State<'static> {
 }
 
 impl State<'_> {
-    fn poll_hot_reload(&mut self) -> Option<CameraConfig> {
+    fn poll_hot_reload(&mut self) {
         let requests = self.hot_reload.poll(Instant::now());
 
         if requests.config {
@@ -294,15 +298,12 @@ impl State<'_> {
         }
 
         let previous_settings = ShaderSettings::from(&self.config);
-        let camera =
-            send_pending_config(&mut self.pending_config, &mut self.engine_channel.updates).map(
-                |update| {
-                    let camera = update.camera.clone();
-                    self.config.update(update);
-                    log::info!("Reloaded config.toml");
-                    camera
-                },
-            );
+        if let Some(update) =
+            send_pending_config(&mut self.pending_config, &mut self.engine_channel.updates)
+        {
+            self.config.update(update);
+            log::info!("Reloaded config.toml");
+        }
 
         let settings = ShaderSettings::from(&self.config);
         if requests.shader || settings != previous_settings {
@@ -311,8 +312,6 @@ impl State<'_> {
                 Err(error) => log::warn!("Reloading shaders: {error}"),
             }
         }
-
-        camera
     }
 }
 

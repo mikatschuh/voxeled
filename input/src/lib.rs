@@ -1,5 +1,5 @@
 use gilrs::Gilrs;
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec3, Vec3Swizzles};
 use winit::event::Event;
 
 #[cfg(target_os = "macos")]
@@ -26,22 +26,14 @@ pub struct InputEvents {
     gilrs: Gilrs,
 }
 
-#[derive(Default)]
-pub struct Vectors {
-    pub movement_vector: Vec3,
-
-    pub turning_vector: Vec2,
-    pub scrolling: f32,
+pub struct ScrollSteps {
+    gamepad: isize,
+    mouse: isize,
 }
 
-impl Vectors {
-    fn combine(self, other: Vectors) -> Vectors {
-        Vectors {
-            movement_vector: (self.movement_vector + other.movement_vector)
-                .clamp(Vec3::NEG_ONE, Vec3::ONE),
-            turning_vector: self.turning_vector + other.turning_vector,
-            scrolling: self.scrolling + other.scrolling,
-        }
+impl ScrollSteps {
+    pub fn as_f32(&self, gamepad_sensitivity: f32, mouse_sensitivity: f32) -> f32 {
+        self.gamepad as f32 * gamepad_sensitivity + self.mouse as f32 * mouse_sensitivity
     }
 }
 
@@ -90,26 +82,39 @@ impl InputEvents {
             .poll(&mut self.gilrs, &mut self.input_map, focused);
     }
 
-    pub fn get(&self, delta_seconds: f32) -> (Vectors, &InputMap) {
-        let keyboard = self.keyboard_state.vectors();
-        #[cfg(target_os = "macos")]
-        let keyboard = Vectors {
-            scrolling: self
-                .wheel
-                .as_ref()
-                .map_or(0.0, wheel::MouseWheel::adjustment),
-            ..keyboard
-        };
-        (
-            keyboard.combine(self.gamepad_state.vectors(delta_seconds)),
-            &self.input_map,
-        )
+    pub fn clamped_3d_input(&self) -> Vec3 {
+        (self.keyboard_state.input_vector() + self.gamepad_state.input_vector())
+            .clamp_length_max(1.)
     }
 
-    pub fn set_mouse_wheel_active(&self, _active: bool) {
+    pub fn clamped_2d_input(&self) -> Vec2 {
+        (self.keyboard_state.input_vector().xz() + self.gamepad_state.input_vector().xz())
+            .clamp_length_max(1.)
+    }
+
+    pub fn turn(&self, delta_seconds: f32, stick_multipier: Vec2) -> Vec2 {
+        self.keyboard_state.turning() + self.gamepad_state.turning(delta_seconds) * stick_multipier
+    }
+
+    pub fn scroll(&self, gamepad_multipier: f32) -> f32 {
+        let gamepad = self.gamepad_state.scroll_steps();
+
+        #[cfg(target_os = "macos")]
+        let mouse = self.wheel.as_ref().map_or(0, wheel::MouseWheel::adjustment);
+        #[cfg(not(target_os = "macos"))]
+        let mouse = self.keyboard_state.scroll_steps();
+
+        gamepad as f32 * gamepad_multipier + mouse as f32
+    }
+
+    pub fn input_map(&self) -> &InputMap {
+        &self.input_map
+    }
+
+    pub fn set_mouse_wheel_active(&self, active: bool) {
         #[cfg(target_os = "macos")]
         if let Some(wheel) = &self.wheel {
-            wheel.set_active(_active);
+            wheel.set_active(active);
         }
     }
 
@@ -121,8 +126,14 @@ impl InputEvents {
         self.input_map = InputMap::default();
     }
 
-    pub fn clear_keyboard_input(&mut self) {
+    pub fn clear_input(&mut self) {
         self.keyboard_state = KeyboardState::default();
+        self.gamepad_state = GamepadState::default();
         self.input_map = InputMap::default();
+
+        #[cfg(target_os = "macos")]
+        if let Some(wheel) = &self.wheel {
+            wheel.clear();
+        }
     }
 }

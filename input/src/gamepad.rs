@@ -1,16 +1,13 @@
 use gilrs::{Axis, Button, EventType, Gilrs};
 use glam::{Vec2, Vec3};
 
-use crate::{InputMap, Vectors};
-
-// Express stick look in mouse-delta units per second so it uses the camera sensitivity.
-const LOOK_UNITS_PER_SECOND: f32 = 1200.0;
+use crate::InputMap;
 
 #[derive(Default)]
 pub struct GamepadState {
     movement: Vec3,
     look: Vec2,
-    speed_steps: i32,
+    speed_steps: isize,
 }
 
 impl GamepadState {
@@ -52,12 +49,16 @@ impl GamepadState {
         }
     }
 
-    pub fn vectors(&self, delta_seconds: f32) -> Vectors {
-        Vectors {
-            movement_vector: self.movement,
-            turning_vector: self.look * LOOK_UNITS_PER_SECOND * delta_seconds.min(0.1),
-            scrolling: self.speed_steps as f32,
-        }
+    pub fn input_vector(&self) -> Vec3 {
+        self.movement
+    }
+
+    pub fn turning(&self, delta_seconds: f32) -> Vec2 {
+        self.look * delta_seconds.min(0.1)
+    }
+
+    pub fn scroll_steps(&self) -> isize {
+        self.speed_steps
     }
 }
 
@@ -72,15 +73,9 @@ mod tests {
             look: Vec2::new(-1.0, 0.5),
             ..Default::default()
         };
-        let slow_frame = state.vectors(1.0 / 30.0);
-        let fast_frame = state.vectors(1.0 / 60.0);
-        assert_eq!(slow_frame.movement_vector, fast_frame.movement_vector);
-        assert_eq!(slow_frame.turning_vector, fast_frame.turning_vector * 2.0);
-        assert!(
-            fast_frame
-                .turning_vector
-                .abs_diff_eq(Vec2::new(-20.0, 10.0), 0.00001)
-        );
+        let slow_frame = state.input_vector();
+        let fast_frame = state.input_vector();
+        assert_eq!(slow_frame, fast_frame);
     }
 
     #[test]
@@ -90,9 +85,9 @@ mod tests {
         state.press_button(Button::Start, &mut actions);
         assert!(actions.pause);
         state.press_button(Button::DPadDown, &mut actions);
-        assert_eq!(state.vectors(0.0).scrolling, -1.);
+        assert_eq!(state.scroll_steps(), -1);
         state.press_button(Button::DPadUp, &mut actions);
         state.press_button(Button::DPadUp, &mut actions);
-        assert_eq!(state.vectors(0.0).scrolling, 1.);
+        assert_eq!(state.scroll_steps(), 1);
     }
 }

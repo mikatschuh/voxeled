@@ -10,7 +10,7 @@ use winit::{
     window::WindowId,
 };
 
-use crate::{InputMap, Vectors, primitive::InputState, settings::KeyMap};
+use crate::{InputMap, primitive::InputState, settings::KeyMap};
 
 #[cfg(not(target_os = "macos"))]
 const VEC32_ZERO: PhysicalPosition<f32> = PhysicalPosition::new(0., 0.);
@@ -54,22 +54,22 @@ impl KeyboardState {
         }
     }
 
-    pub fn vectors(&self) -> Vectors {
-        Vectors {
-            movement_vector: Vec3::new(
-                self.forward as u32 as f32 - self.backwards as u32 as f32,
-                self.up as u32 as f32 - self.down as u32 as f32,
-                self.right as u32 as f32 - self.left as u32 as f32,
-            ),
-            turning_vector: {
-                let mouse_motion = self.mouse_motion.unwrap_or(VEC64_ZERO);
-                Vec2::new(mouse_motion.x as f32, mouse_motion.y as f32)
-            },
-            #[cfg(not(target_os = "macos"))]
-            scrolling: self.mouse_wheel.unwrap_or(VEC32_ZERO).y,
-            #[cfg(target_os = "macos")]
-            scrolling: 0.0,
-        }
+    pub fn input_vector(&self) -> Vec3 {
+        Vec3::new(
+            self.forward as u32 as f32 - self.backwards as u32 as f32,
+            self.up as u32 as f32 - self.down as u32 as f32,
+            self.right as u32 as f32 - self.left as u32 as f32,
+        )
+    }
+
+    pub fn turning(&self) -> Vec2 {
+        let mouse_motion = self.mouse_motion.unwrap_or(VEC64_ZERO);
+        Vec2::new(mouse_motion.x as f32, mouse_motion.y as f32)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn scroll_steps(&self) -> isize {
+        self.mouse_motion.map_or(0, |p| p.y as isize)
     }
 
     pub fn process(

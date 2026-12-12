@@ -1,6 +1,6 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -21,14 +21,16 @@ fn wrap_angle(angle: f32) -> f32 {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct CameraConfig {
-    drag: f32,
-    voxel_friction: f32,
-    jump_impulse: f32,
-    gravity: f32,
-    standart_speed: f32,
-    max_speed: f32,
-    acc_change_sensitivity: f32,
-    sensitivity: f32,
+    pub drag: f32,
+    pub voxel_friction: f32,
+    pub voxel_restitution: f32,
+    pub jump_impulse: f32,
+    pub gravity: f32,
+    pub standart_speed: f32,
+    pub max_speed: f32,
+    pub acc_change_sensitivity: f32,
+    pub falling_multiplier: f32,
+    pub sensitivity: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -47,7 +49,6 @@ pub struct CamController {
     up: Vec3,
 
     delta_time: DeltaTime,
-    config: CameraConfig,
 }
 
 impl CamController {
@@ -56,8 +57,8 @@ impl CamController {
         yaw: f32,
         pitch: f32,
         free_cam: bool,
+        config: &CameraConfig,
         delta_time: DeltaTime,
-        config: CameraConfig,
     ) -> Self {
         let mut controller = Self {
             body: TCBody::new(pos),
@@ -73,7 +74,6 @@ impl CamController {
             up: Vec3::Y,
 
             delta_time,
-            config,
         };
 
         controller.normalize_angles();
@@ -82,17 +82,17 @@ impl CamController {
     }
 
     /// Dreht die Kamera um einen Winkel multipliziert mit der Kamera Sensitivität.
-    pub fn rotate_around_angle(&mut self, yaw: f32, pitch: f32) {
+    pub fn rotate(&mut self, angle: Vec2) {
         let control_sign = self.control_sign();
-        self.yaw += yaw * self.config.sensitivity * control_sign;
-        self.pitch += pitch * self.config.sensitivity * control_sign;
+        self.yaw += angle.x * control_sign;
+        self.pitch += angle.y * control_sign;
 
         self.normalize_angles();
         self.update_basis();
     }
 
     /// Bewegt die Kamera in eine Richtung relativ zur Richtung in die die Kamera zeigt.
-    pub fn add_input(&mut self, input_vector: Vec3) {
+    pub fn add_input(&mut self, input_vector: Vec3, multiplier: f32) {
         let (yaw_sin, yaw_cos) = self.yaw.sin_cos();
         let forward = if self.free_cam {
             self.dir
@@ -100,7 +100,7 @@ impl CamController {
             Vec3::new(yaw_cos, 0.0, yaw_sin)
         };
         let right = (Vec3::new(-yaw_sin, 0.0, yaw_cos) * self.control_sign()).normalize();
-        let acceleration = self.speed * 0.5;
+        let acceleration = self.speed * 0.5 * multiplier;
         self.pending_acc = (forward * input_vector.x + right * input_vector.z) * acceleration;
         if self.free_cam {
             self.pending_acc += self.up * input_vector.y * acceleration;
@@ -111,8 +111,8 @@ impl CamController {
         self.pending_acc += acc;
     }
 
-    pub fn apply_gravity(&mut self) {
-        self.add_acc(Vec3::NEG_Y * self.config.gravity);
+    pub fn apply_gravity(&mut self, gravity: f32) {
+        self.add_acc(Vec3::NEG_Y * gravity);
     }
 
     /// Queues a one-time velocity change in world units per second.
@@ -120,14 +120,14 @@ impl CamController {
         self.body.add_impulse(delta_velocity);
     }
 
-    pub fn jump(&mut self) {
-        self.add_impulse(Vec3::Y * self.config.jump_impulse);
+    pub fn jump(&mut self, jump_impulse: f32) {
+        self.add_impulse(Vec3::Y * jump_impulse);
     }
 
     /// Advances the body through voxel contacts.
-    pub fn advance_pos(&mut self, voxel: &impl Voxel, restitution: f32) {
+    pub fn advance_pos(&mut self, voxel: &impl Voxel, config: &CameraConfig) {
         let dt = self.delta_time();
-        let drag = (-self.config.drag * dt).exp();
+        let drag = (-config.drag * dt).exp();
         let mut damping = Vec3::splat(drag);
         if !self.free_cam {
             damping.y = 1.0;
@@ -137,24 +137,20 @@ impl CamController {
             damping,
             std::mem::take(&mut self.pending_acc),
             voxel,
-            (restitution, self.config.voxel_friction),
+            (config.voxel_restitution, config.voxel_friction),
             !self.free_cam,
         );
     }
 
-    pub fn update_speed(&mut self, change: f32) {
-        self.speed *= (self.config.acc_change_sensitivity * change).exp();
+    pub fn update_speed(&mut self, change: f32, config: &CameraConfig) {
+        self.speed *= (change).exp();
 
         self.speed = self.speed.clamp(
-            self.config.standart_speed / self.config.max_speed,
-            self.config.standart_speed * self.config.max_speed,
+            config.standart_speed / config.max_speed,
+            config.standart_speed * config.max_speed,
         );
 
         println!("new speed: {}", self.speed);
-    }
-
-    pub fn update_config(&mut self, config: CameraConfig) {
-        self.config = config
     }
 
     pub fn toggle_free_cam(&mut self) {
