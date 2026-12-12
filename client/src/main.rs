@@ -72,7 +72,6 @@ impl EventHandler<'static> for State<'static> {
                     0.,
                     true,
                     &config.camera,
-                    delta_time.reader(),
                 ),
                 ComposableGenerator::dirt(seed >> 31)
                     /* * ComposableGenerator::gen_2d(
@@ -137,7 +136,7 @@ impl EventHandler<'static> for State<'static> {
         control_flow: &EventLoopWindowTarget<()>,
     ) {
         self.delta_time.update();
-        let delta_seconds = self.delta_time.reader().get_f32();
+        let delta_seconds = self.delta_time.get_seconds() as f32;
 
         self.poll_hot_reload();
         self.input_events.poll_gamepad(window.focused());
@@ -176,8 +175,7 @@ impl EventHandler<'static> for State<'static> {
                 }
 
                 let prev_cam_pos = camera.pos();
-                let dt = camera.delta_time();
-                if dt.is_finite() && dt > 0.0 {
+                if delta_seconds.is_finite() && delta_seconds > 0.0 {
                     let voxels = self.engine_channel.voxel_collider.read();
                     if camera.free_cam() {
                         camera.add_input(self.input_events.clamped_3d_input(), 1.);
@@ -195,18 +193,17 @@ impl EventHandler<'static> for State<'static> {
                             camera.apply_gravity(self.config.camera.gravity);
                         }
                     }
-                    camera.advance_pos(&*voxels, &self.config.camera);
+                    camera.advance_pos(delta_seconds, &*voxels, &self.config.camera);
                 }
 
                 if input_map.status {
-                    let dt = camera.delta_time();
-                    let fps = if dt.is_finite() && dt > 0.0 {
-                        1.0 / dt
+                    let fps = if delta_seconds.is_finite() && delta_seconds > 0.0 {
+                        1.0 / delta_seconds
                     } else {
                         0.0
                     };
-                    let vel_kmh = if dt.is_finite() && dt > 0.0 {
-                        (camera.pos() - prev_cam_pos).length() / dt / 3.6
+                    let vel_kmh = if delta_seconds.is_finite() && delta_seconds > 0.0 {
+                        (camera.pos() - prev_cam_pos).length() / delta_seconds / 3.6
                     } else {
                         0.0
                     };

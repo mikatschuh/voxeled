@@ -3,10 +3,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    DeltaTime,
-    physics::{TCBody, Voxel},
-};
+use crate::physics::{TCBody, Voxel};
 
 pub fn dir_from_angle(yaw: f32, pitch: f32) -> Vec3 {
     let (sin_pitch, cos_pitch) = pitch.sin_cos();
@@ -47,19 +44,10 @@ pub struct CamController {
 
     dir: Vec3,
     up: Vec3,
-
-    delta_time: DeltaTime,
 }
 
 impl CamController {
-    pub fn new(
-        pos: Vec3,
-        yaw: f32,
-        pitch: f32,
-        free_cam: bool,
-        config: &CameraConfig,
-        delta_time: DeltaTime,
-    ) -> Self {
+    pub fn new(pos: Vec3, yaw: f32, pitch: f32, free_cam: bool, config: &CameraConfig) -> Self {
         let mut controller = Self {
             body: TCBody::new(pos),
             pending_acc: Vec3::ZERO,
@@ -72,8 +60,6 @@ impl CamController {
             inverted: false,
             dir: Vec3::ZERO,
             up: Vec3::Y,
-
-            delta_time,
         };
 
         controller.normalize_angles();
@@ -125,15 +111,14 @@ impl CamController {
     }
 
     /// Advances the body through voxel contacts.
-    pub fn advance_pos(&mut self, voxel: &impl Voxel, config: &CameraConfig) {
-        let dt = self.delta_time();
-        let drag = (-config.drag * dt).exp();
+    pub fn advance_pos(&mut self, delta_time: f32, voxel: &impl Voxel, config: &CameraConfig) {
+        let drag = (-config.drag * delta_time).exp();
         let mut damping = Vec3::splat(drag);
         if !self.free_cam {
             damping.y = 1.0;
         }
         self.body.step_with_auto_step(
-            dt,
+            delta_time,
             damping,
             std::mem::take(&mut self.pending_acc),
             voxel,
@@ -159,10 +144,6 @@ impl CamController {
 
     pub fn free_cam(&self) -> bool {
         self.free_cam
-    }
-
-    pub fn delta_time(&self) -> f32 {
-        self.delta_time.get_f32()
     }
 
     pub fn pos(&self) -> Vec3 {
