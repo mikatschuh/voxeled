@@ -49,7 +49,9 @@ pub use mpsc::{Receiver as MpscReceiver, Sender as MpscSender, new as mpsc_chann
 pub use random::Noise;
 pub use time::{DeltaTime, DeltaTimeMeter};
 pub use voxel::VoxelTypes;
-pub use world_gen::{ComposableGenerator, Gen2D, Gen3D, GenBox, Generator, Seed};
+pub use world_gen::{
+    ComposableGenerator, Gen2D, Gen3D, GenBox, Generator, PlacementPredicate, Seed,
+};
 pub mod spsc {
     pub use rtrb::Consumer;
     pub use rtrb::Producer;

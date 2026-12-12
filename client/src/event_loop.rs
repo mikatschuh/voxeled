@@ -10,10 +10,9 @@ use crate::gpu::window::Window;
 pub trait EventHandler<'a> {
     fn new(window: &'a winit::window::Window) -> Self;
 
-    fn handle_input_event(&mut self, event: &Event<()>, own_window_id: WindowId);
-    fn poll_gamepad(&mut self, focused: bool);
+    fn handle_event(&mut self, event: &Event<()>, own_window_id: WindowId);
 
-    fn generate_frame(&mut self, window: &mut Window<'a>, control_flow: &EventLoopWindowTarget<()>);
+    fn draw_frame(&mut self, window: &mut Window<'a>, control_flow: &EventLoopWindowTarget<()>);
 
     fn reconfigure(&mut self);
     fn window_focus_changed(&mut self, window: &Window<'a>);
@@ -61,18 +60,16 @@ pub fn make_window<E: EventHandler<'static>>() {
                 }
 
                 WindowEvent::RedrawRequested => {
-                    event_handler.poll_gamepad(window.focused());
-                    event_handler.generate_frame(&mut window, control_flow);
+                    event_handler.draw_frame(&mut window, control_flow);
                     window.request_redraw();
                 }
                 _ if window.focused() => {
-                    event_handler
-                        .handle_input_event(&Event::WindowEvent { event, window_id }, window_id);
+                    event_handler.handle_event(&Event::WindowEvent { event, window_id }, window_id);
                 }
                 _ => {}
             },
             Event::Suspended => control_flow.exit(),
-            _ if window.focused() => event_handler.handle_input_event(&event, window.id()),
+            _ if window.focused() => event_handler.handle_event(&event, window.id()),
             _ => {}
         })
         .expect("event loop failed");

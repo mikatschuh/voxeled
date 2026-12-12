@@ -1,14 +1,18 @@
-full-detail-distance = 500
-full-detail-generation-distance = 500
+full-detail-distance = 200
+full-detail-generation-distance = 200
 task-cancelation-lod-threshold = 2
-render-distance = 2500
+render-distance = 10_000
 max-chunks = 100_000
 
 print-tps = true
 print-tps-per = 5
 target-tps = 1
 
-starting-pos = [0, 200, 0] # [-17252.209, +4873.935, +8548.131]
+starting-pos = [
+    -299.259,
+    +2275.217,
+    +629.295,
+] # [-17252.209, +4873.935, +8548.131]
 fov = 1.04719755
 near-plane = 0.3
 

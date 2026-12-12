@@ -1,6 +1,6 @@
 use std::ops::Mul;
 
-use glam::IVec3;
+use glam::{DVec3, IVec3};
 
 use super::{Layer, ShapeGenerator};
 use crate::{
@@ -76,11 +76,8 @@ impl ComposableGenerator {
                 Gen3D {
                     noise: Noise::new(seed as u32),
                     octaves: 2,
-                    x_scale: 30.,
-                    y_scale: 30.,
-                    z_scale: 30.,
-                    exponent: 1.,
-                    threshold: 0.5,
+                    scale: DVec3::splat(30.),
+                    predicate: Box::new(|x: f64| x >= 0.5 || x.is_nan()),
                 },
                 VoxelTypes::Dirt1,
             )
@@ -93,9 +90,7 @@ impl ComposableGenerator {
                     invert: true,
 
                     noise: Noise::new(seed as u32),
-                    x_scale: 20.0,
-                    z_scale: 20.0,
-                    y_scale: 1200.0,
+                    scale: DVec3::new(20., 1200., 20.),
                     base_height: 0.,
                     octaves: 3,
                 },
@@ -109,11 +104,8 @@ impl ComposableGenerator {
                 generator: ShapeGenerator::Gen3D(Gen3D {
                     noise: Noise::new(seed as u32),
                     octaves: 1,
-                    x_scale: 5.0,
-                    y_scale: 5.0,
-                    z_scale: 5.0,
-                    exponent: 1.,
-                    threshold: 0.8,
+                    scale: DVec3::splat(5.),
+                    predicate: Box::new(|x: f64| x >= 0.8 || x.is_nan()),
                 }),
                 material: VoxelTypes::Stone,
             }],
@@ -125,11 +117,8 @@ impl ComposableGenerator {
             gen_stack: vec![Layer {
                 generator: ShapeGenerator::Gen3D(Gen3D {
                     noise: Noise::new(seed as u32),
-                    x_scale: 32.0, // 8.0,
-                    y_scale: 32.0,
-                    z_scale: 32.0,
-                    exponent: 1.,
-                    threshold: 0.5,
+                    scale: DVec3::splat(32.),
+                    predicate: Box::new(|x: f64| x >= 0.5 || x.is_nan()),
                     octaves: 9,
                 }),
                 material: VoxelTypes::Stone,

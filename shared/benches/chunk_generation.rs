@@ -16,7 +16,8 @@ fn benchmark_chunk_generation(c: &mut Criterion) {
     let mut chunks = chunks.into_iter().cycle();
     c.bench_function("ComposableGenerator::generate", |b| {
         b.iter(|| {
-            let out = black_box(generator.clone()).generate(black_box(chunks.next().unwrap()));
+            let mut generator = black_box(generator.clone());
+            let out = generator.generate(black_box(chunks.next().unwrap()));
             black_box(out);
         });
     });

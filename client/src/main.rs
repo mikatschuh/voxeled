@@ -1,6 +1,6 @@
 use std::{fs, time::Instant};
 
-use glam::{Vec2, Vec3};
+use glam::{DVec3, Vec2, Vec3};
 use input::InputEvents;
 use winit::{dpi::PhysicalSize, event::Event, event_loop::EventLoopWindowTarget};
 
@@ -11,7 +11,7 @@ use crate::{
     hot_reload::HotReload,
 };
 use voxine::{
-    ComposableGenerator, DeltaTimeMeter, Frustum, Gen2D, Gen3D, Noise,
+    ComposableGenerator, DeltaTimeMeter, Frustum, Gen3D, Noise,
     cam_controller::{CamController, CameraConfig},
     config::EngineConfig,
     physics::Aabb,
@@ -77,30 +77,36 @@ impl EventHandler<'static> for State<'static> {
                     config.camera.clone(),
                 ),
                 ComposableGenerator::dirt(seed >> 31)
-                    * ComposableGenerator::gen_2d(
-                        Gen2D {
+                    /* * ComposableGenerator::gen_2d(
+                        voxine::Gen2D {
                             invert: true,
                             noise: Noise::new((seed ^ 0x19_af_2b_7c_e8_9a_7d_d3) as u32),
                             octaves: 13,
                             base_height: -1.,
-                            x_scale: 10000., // 5000.
-                            y_scale: 15.,
-                            z_scale: 10000.,
+                            scale: DVec3::new(10_000., 15., 10_000.),
                         },
                         voxine::VoxelTypes::Air,
-                    )
+                    )*/
                     * ComposableGenerator::gen_3d(
                         Gen3D {
                             noise: Noise::new(seed as u32),
                             octaves: 8,
-                            x_scale: 100.,
-                            y_scale: 100.,
-                            z_scale: 100.,
-                            exponent: 3.,
-                            threshold: 0.2,
+                            scale: DVec3::splat(1000.),
+                            predicate: Box::new(|x: f64| x * (1. - (-x / 0.1).exp()) < 0.6),
                         },
                         voxine::VoxelTypes::Air,
-                    ),
+                    ), /* * ComposableGenerator::gen_3d(
+                           Gen3D {
+                               noise: Noise::new(seed as u32),
+                               octaves: 3,
+                               scale: DVec3::splat(100.),
+                               predicate: Box::new(|x: f64| {
+                                   let value = x.powf(5.);
+                                   value >= 0.5 || value.is_nan()
+                               }),
+                           },
+                           voxine::VoxelTypes::Air,
+                       )*/
             )
             .unwrap(),
             gpu: pollster::block_on(gpu::Gpu::connect_to(
@@ -123,36 +129,27 @@ impl EventHandler<'static> for State<'static> {
         }
     }
 
-    fn handle_input_event(&mut self, event: &Event<()>, own_window_id: winit::window::WindowId) {
+    fn handle_event(&mut self, event: &Event<()>, own_window_id: winit::window::WindowId) {
         self.input_events.process_winit_event(event, own_window_id);
     }
 
-    fn poll_gamepad(&mut self, focused: bool) {
-        self.input_events.poll_gamepad(focused);
-    }
-
-    fn generate_frame(
+    fn draw_frame(
         &mut self,
         window: &mut Window<'static>,
         control_flow: &EventLoopWindowTarget<()>,
     ) {
         self.delta_time.update();
+        let delta_seconds = self.delta_time.reader().get_f32();
 
         let camera_config = self.poll_hot_reload();
 
-        let delta_seconds = self.delta_time.reader().get_f32();
+        self.input_events.poll_gamepad(window.focused());
         let (vectors, input_map) = self.input_events.get(delta_seconds);
 
         if input_map.pause && window.focused() {
             self.paused = !self.paused;
             self.input_events.set_mouse_wheel_active(!self.paused);
             window.set_cursor_captured(window.focused() && !self.paused);
-        }
-        if input_map.remesh {
-            self.change_mesh = !self.change_mesh;
-        }
-        if input_map.toggle_impl {
-            self.toggle_impl = !self.toggle_impl;
         }
 
         let frustum = {
@@ -162,6 +159,13 @@ impl EventHandler<'static> for State<'static> {
             }
 
             if !self.paused && window.focused() {
+                if input_map.remesh {
+                    self.change_mesh = !self.change_mesh;
+                }
+                if input_map.toggle_impl {
+                    self.toggle_impl = !self.toggle_impl;
+                }
+
                 let prev_cam_pos = camera.pos();
 
                 if input_map.free_cam {
