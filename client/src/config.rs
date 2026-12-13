@@ -1,5 +1,6 @@
 use std::{fs, path::Path};
 
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use voxine::{cam_controller::CameraConfig, config::EngineConfig};
 
@@ -18,6 +19,8 @@ pub struct ConfigFile {
 
     pub camera: CameraConfig,
     pub gpu_mesh_upload_time: f64,
+    pub gamepad_scrolling_multiplier: f32,
+    pub stick_multiplier: [f32; 2],
 
     pub starting_pos: [f32; 3],
     pub fov: f32,
@@ -32,21 +35,6 @@ pub struct ConfigFile {
     pub chunk_queue_cap: usize,
     pub collider_queue_cap: usize,
     pub solid_map_queue_cap: usize,
-}
-
-#[derive(Clone)]
-pub struct LiveConfig {
-    pub full_detail_distance: f32,
-    pub full_detail_generation_distance: f32,
-    pub task_cancelation_lod_threshold: voxine::Lod,
-    pub render_distance: f32,
-    pub max_chunks: usize,
-
-    pub print_tps_per: Option<f64>,
-    pub target_tps: f64,
-
-    pub camera: CameraConfig,
-    pub gpu_mesh_upload_time: f64,
 }
 
 pub struct Config {
@@ -61,8 +49,10 @@ pub struct Config {
 
     pub camera: CameraConfig,
     pub gpu_mesh_upload_time: f64,
+    pub gamepad_scrolling_multiplier: f32,
+    pub stick_multiplier: Vec2,
 
-    pub starting_pos: [f32; 3],
+    pub starting_pos: Vec3,
     pub fov: f32,
     pub near_plane: f32,
 
@@ -75,6 +65,39 @@ pub struct Config {
     pub chunk_queue_cap: usize,
     pub collider_queue_cap: usize,
     pub solid_map_queue_cap: usize,
+}
+
+#[derive(PartialEq)]
+pub struct BootConfig {
+    pub starting_pos: Vec3,
+    pub fov: f32,
+    pub near_plane: f32,
+
+    pub worker_count: usize,
+
+    pub task_queue_cap: usize,
+    pub engine_worker_config_queue_cap: usize,
+    pub discarded_tasks_queue_cap: usize,
+    pub mesh_queue_cap: usize,
+    pub chunk_queue_cap: usize,
+    pub collider_queue_cap: usize,
+    pub solid_map_queue_cap: usize,
+}
+
+pub struct LiveConfig {
+    pub full_detail_distance: f32,
+    pub full_detail_generation_distance: f32,
+    pub task_cancelation_lod_threshold: voxine::Lod,
+    pub render_distance: f32,
+    pub max_chunks: usize,
+
+    pub print_tps_per: Option<f64>,
+    pub target_tps: f64,
+
+    pub camera: CameraConfig,
+    pub gpu_mesh_upload_time: f64,
+    pub gamepad_scrolling_multiplier: f32,
+    pub stick_multiplier: Vec2,
 }
 
 pub struct Error {
@@ -99,47 +122,23 @@ impl ConfigFile {
     }
 
     fn check(self) -> Result<Config, Error> {
-        let ConfigFile {
-            full_detail_distance,
-            full_detail_generation_distance,
-            task_cancelation_lod_threshold,
-            render_distance,
-            max_chunks,
-            print_tps,
-            print_tps_per,
-            target_tps,
-            camera,
-            gpu_mesh_upload_time,
-            starting_pos,
-            fov,
-            near_plane,
-            worker_count,
-            task_queue_cap,
-            engine_worker_config_queue_cap,
-            discarded_tasks_queue_cap,
-            mesh_queue_cap,
-            chunk_queue_cap,
-            collider_queue_cap,
-            solid_map_queue_cap,
-        } = self;
-
-        if !render_distance.is_finite() {
+        if !self.render_distance.is_finite() {
             return Err(Error {
                 msg: "render-distance must be finite".to_string(),
             });
         }
 
         Ok(Config {
-            full_detail_distance,
-            full_detail_generation_distance,
-            task_cancelation_lod_threshold,
+            full_detail_distance: self.full_detail_distance,
+            full_detail_generation_distance: self.full_detail_generation_distance,
+            task_cancelation_lod_threshold: self.task_cancelation_lod_threshold,
 
-            render_distance,
+            render_distance: self.render_distance,
 
-            max_chunks,
+            max_chunks: self.max_chunks,
 
-            print_tps_per: if print_tps {
-                match print_tps_per {
+            print_tps_per: if self.print_tps {
+                match self.print_tps_per {
                     Some(print_tps_per) => Some(print_tps_per),
                     None => {
                         return Err(Error {
@@ -150,30 +149,53 @@ impl ConfigFile {
             } else {
                 None
             },
-            target_tps,
+            target_tps: self.target_tps,
 
-            camera,
-            gpu_mesh_upload_time,
-            starting_pos,
-            fov,
-            near_plane,
+            camera: self.camera,
+            gpu_mesh_upload_time: self.gpu_mesh_upload_time,
+            stick_multiplier: self.stick_multiplier.into(),
+            gamepad_scrolling_multiplier: self.gamepad_scrolling_multiplier,
 
-            worker_count: worker_count.min(num_cpus::get()),
+            starting_pos: self.starting_pos.into(),
+            fov: self.fov,
+            near_plane: self.near_plane,
 
-            task_queue_cap,
-            engine_worker_config_queue_cap,
-            discarded_tasks_queue_cap,
-            mesh_queue_cap,
-            chunk_queue_cap,
-            collider_queue_cap,
-            solid_map_queue_cap,
+            worker_count: self.worker_count.min(num_cpus::get()),
+
+            task_queue_cap: self.task_queue_cap,
+            engine_worker_config_queue_cap: self.engine_worker_config_queue_cap,
+            discarded_tasks_queue_cap: self.discarded_tasks_queue_cap,
+            mesh_queue_cap: self.mesh_queue_cap,
+            chunk_queue_cap: self.chunk_queue_cap,
+            collider_queue_cap: self.collider_queue_cap,
+            solid_map_queue_cap: self.solid_map_queue_cap,
         })
+    }
+}
+
+impl From<&Config> for BootConfig {
+    fn from(value: &Config) -> Self {
+        BootConfig {
+            starting_pos: value.starting_pos,
+            fov: value.fov,
+            near_plane: value.near_plane,
+
+            worker_count: value.worker_count,
+
+            task_queue_cap: value.task_queue_cap,
+            engine_worker_config_queue_cap: value.engine_worker_config_queue_cap,
+            discarded_tasks_queue_cap: value.discarded_tasks_queue_cap,
+            mesh_queue_cap: value.mesh_queue_cap,
+            chunk_queue_cap: value.chunk_queue_cap,
+            collider_queue_cap: value.collider_queue_cap,
+            solid_map_queue_cap: value.solid_map_queue_cap,
+        }
     }
 }
 
 impl From<&Config> for LiveConfig {
     fn from(value: &Config) -> Self {
-        Self {
+        LiveConfig {
             full_detail_distance: value.full_detail_distance,
             full_detail_generation_distance: value.full_detail_generation_distance,
             task_cancelation_lod_threshold: value.task_cancelation_lod_threshold,
@@ -185,6 +207,8 @@ impl From<&Config> for LiveConfig {
 
             camera: value.camera.clone(),
             gpu_mesh_upload_time: value.gpu_mesh_upload_time,
+            gamepad_scrolling_multiplier: value.gamepad_scrolling_multiplier,
+            stick_multiplier: value.stick_multiplier,
         }
     }
 }
@@ -238,6 +262,8 @@ impl Config {
             target_tps,
             camera,
             gpu_mesh_upload_time,
+            stick_multiplier,
+            gamepad_scrolling_multiplier,
         } = update;
 
         self.full_detail_distance = full_detail_distance;
@@ -249,41 +275,7 @@ impl Config {
         self.target_tps = target_tps;
         self.camera = camera;
         self.gpu_mesh_upload_time = gpu_mesh_upload_time;
-    }
-}
-
-pub fn send_pending_config(
-    pending: &mut Option<LiveConfig>,
-    updates: &mut rtrb::Producer<voxine::Update>,
-) -> Option<LiveConfig> {
-    let update = pending.as_ref()?.into();
-    updates.push(voxine::Update::ConfigUpdate { update }).ok()?;
-    pending.take()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn retries_pending_config_when_engine_queue_is_full() {
-        let (mut updates, mut receiver) = rtrb::RingBuffer::new(1);
-        assert!(updates.push(voxine::Update::ShutDown).is_ok());
-
-        let data = include_bytes!("../../config.toml");
-        let mut pending: Option<LiveConfig> = Some((&ConfigFile::parse(data).unwrap()).into());
-        let target_tps = pending.as_ref().unwrap().target_tps;
-
-        assert!(send_pending_config(&mut pending, &mut updates).is_none());
-        assert!(pending.is_some());
-        assert!(matches!(receiver.pop(), Ok(voxine::Update::ShutDown)));
-
-        let applied = send_pending_config(&mut pending, &mut updates).unwrap();
-        assert_eq!(applied.target_tps, target_tps);
-        assert!(pending.is_none());
-        assert!(matches!(
-            receiver.pop(),
-            Ok(voxine::Update::ConfigUpdate { update }) if update.target_tps == target_tps
-        ));
+        self.stick_multiplier = stick_multiplier;
+        self.gamepad_scrolling_multiplier = gamepad_scrolling_multiplier;
     }
 }

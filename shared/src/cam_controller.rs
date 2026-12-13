@@ -135,7 +135,7 @@ impl CamController {
             config.standart_speed * config.max_speed,
         );
 
-        println!("new speed: {}", self.speed);
+        log::info!("new speed: {}", self.speed);
     }
 
     pub fn toggle_free_cam(&mut self) {

@@ -17,6 +17,8 @@ fov = 1.04719755
 near-plane = 0.3
 
 gpu-mesh-upload-time = 1
+stick-multiplier = [1200.0, 1200.0]
+gamepad-scrolling-multiplier = 3.0
 
 worker-count = 5
 

@@ -2538,6 +2538,7 @@ dependencies = [
  "criterion",
  "crossbeam",
  "glam",
+ "log",
  "noise",
  "notify",
  "num_cpus",

@@ -1,10 +1,18 @@
 use std::{
+    fs,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
 };
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use voxine::config::ConfigUpdate;
+
+use crate::{
+    State,
+    config::{BootConfig, ConfigFile, LiveConfig},
+    gpu::ShaderSettings,
+};
 
 const QUIET_PERIOD: Duration = Duration::from_millis(100);
 
@@ -93,6 +101,60 @@ impl ReloadPaths {
         ReloadRequests {
             config: take_due(&mut self.config_deadline, now),
             shader: take_due(&mut self.shader_deadline, now),
+        }
+    }
+}
+
+impl State<'_> {
+    pub(crate) fn poll_hot_reload(&mut self) {
+        let requests = self.hot_reload.poll(Instant::now());
+
+        let old_shader_settings = ShaderSettings::from(&self.config);
+        if requests.config {
+            let path = self.hot_reload.config_path();
+            match fs::read(path) {
+                Ok(data) => {
+                    let hash = blake3::hash(&data);
+                    if hash != self.config_hash {
+                        self.config_hash = hash;
+                        match ConfigFile::parse(&data) {
+                            Ok(new_config) => {
+                                let old_boot_config = BootConfig::from(&self.config);
+                                let new_boot_config = BootConfig::from(&new_config);
+                                if old_boot_config != new_boot_config {
+                                    log::warn!(
+                                        "Applied changes to the config which can only be applied on restart!"
+                                    )
+                                }
+
+                                self.pending_config_update = Some(new_config);
+                            }
+                            Err(error) => log::warn!("Reloading {}: {error}", path.display()),
+                        }
+                    }
+                }
+                Err(error) => log::warn!("Reloading {}: {error}", path.display()),
+            }
+        }
+
+        if let Some(pending) = &self.pending_config_update {
+            let live_config = LiveConfig::from(pending);
+            let update = voxine::Update::ConfigUpdate {
+                update: ConfigUpdate::from(&live_config),
+            };
+            if self.engine_channel.updates.push(update).is_ok() {
+                self.config.update(live_config);
+                self.pending_config_update = None;
+                log::info!("Reloaded config.toml");
+            }
+        }
+
+        let settings = ShaderSettings::from(&self.config);
+        if requests.shader || settings != old_shader_settings {
+            match pollster::block_on(self.gpu.reload_shader(settings)) {
+                Ok(()) => log::info!("Reloaded shaders"),
+                Err(error) => log::warn!("Reloading shaders: {error}"),
+            }
         }
     }
 }

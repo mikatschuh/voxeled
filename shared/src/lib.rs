@@ -47,7 +47,7 @@ pub use frustum::{Frustum, FrustumAllocations};
 pub use mesh::{Instance, MeshUpload, TextureID};
 pub use mpsc::{Receiver as MpscReceiver, Sender as MpscSender, new as mpsc_channel};
 pub use random::Noise;
-pub use time::DeltaTimeMeter;
+pub use time::DeltaTime;
 pub use voxel::VoxelTypes;
 pub use world_gen::{
     ComposableGenerator, Gen2D, Gen3D, GenBox, Generator, PlacementPredicate, Seed,

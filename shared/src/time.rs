@@ -1,12 +1,12 @@
 use std::time::Instant;
 
 /// A structure, which is able to store the exact time of the last update.
-pub struct DeltaTimeMeter {
+pub struct DeltaTime {
     last_update: Instant,
     current: u64,
 }
 
-impl Default for DeltaTimeMeter {
+impl Default for DeltaTime {
     fn default() -> Self {
         Self {
             last_update: Instant::now(),
@@ -15,7 +15,7 @@ impl Default for DeltaTimeMeter {
     }
 }
 
-impl DeltaTimeMeter {
+impl DeltaTime {
     /// Creates a new delta-time instance.
     /// The instance will
     pub fn new() -> Self {

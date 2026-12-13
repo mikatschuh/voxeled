@@ -1,17 +1,15 @@
-use std::{fs, time::Instant};
-
 use glam::{DVec3, Vec2, Vec3};
 use input::InputEvents;
 use winit::{dpi::PhysicalSize, event::Event, event_loop::EventLoopWindowTarget};
 
 use crate::{
-    config::{Config, ConfigFile, LiveConfig, send_pending_config},
+    config::{Config, ConfigFile},
     event_loop::{EventHandler, make_window},
-    gpu::{ShaderSettings, projection::View, window::Window},
+    gpu::{projection::View, window::Window},
     hot_reload::HotReload,
 };
 use voxine::{
-    ComposableGenerator, DeltaTimeMeter, Frustum, Gen3D, Noise, cam_controller::CamController,
+    ComposableGenerator, DeltaTime, Frustum, Gen3D, Noise, cam_controller::CamController,
     config::EngineConfig, physics::Aabb,
 };
 
@@ -26,12 +24,11 @@ mod playground;
 
 fn main() {
     env_logger::init(); // this logs error messages
-
     make_window::<State>();
 }
 
 struct State<'a> {
-    delta_time: DeltaTimeMeter,
+    delta_time: DeltaTime,
 
     gpu: gpu::Gpu<'a>,
 
@@ -40,7 +37,7 @@ struct State<'a> {
 
     hot_reload: HotReload,
     config_hash: blake3::Hash,
-    pending_config: Option<LiveConfig>,
+    pending_config_update: Option<Config>,
 
     input_events: InputEvents,
     frames_drawn: usize,
@@ -56,7 +53,7 @@ impl EventHandler<'static> for State<'static> {
         let (config, config_hash) =
             ConfigFile::load(hot_reload.config_path()).expect("load startup config");
 
-        let delta_time = DeltaTimeMeter::new();
+        let delta_time = DeltaTime::new();
         let input_event_filter = InputEvents::new().expect("input event filter");
         input_event_filter.set_mouse_wheel_active(window.has_focus());
 
@@ -66,13 +63,7 @@ impl EventHandler<'static> for State<'static> {
         Self {
             engine_channel: voxine::engine_thread(
                 EngineConfig::from(&config),
-                CamController::new(
-                    Vec3::from_array(config.starting_pos),
-                    0.,
-                    0.,
-                    true,
-                    &config.camera,
-                ),
+                CamController::new(config.starting_pos, 0., 0., true, &config.camera),
                 ComposableGenerator::dirt(seed >> 31)
                     /* * ComposableGenerator::gen_2d(
                         voxine::Gen2D {
@@ -114,7 +105,7 @@ impl EventHandler<'static> for State<'static> {
 
             hot_reload,
             config_hash,
-            pending_config: None,
+            pending_config_update: None,
 
             input_events: input_event_filter,
             frames_drawn: 0,
@@ -162,9 +153,13 @@ impl EventHandler<'static> for State<'static> {
                     self.toggle_impl = !self.toggle_impl;
                 }
 
-                let scroll =
-                    self.input_events.scroll(3.) * self.config.camera.acc_change_sensitivity;
-                let turn = self.input_events.turn(delta_seconds, Vec2::splat(1200.0))
+                let scroll = self
+                    .input_events
+                    .scroll(self.config.gamepad_scrolling_multiplier)
+                    * self.config.camera.acc_change_sensitivity;
+                let turn = self
+                    .input_events
+                    .turn(delta_seconds, self.config.stick_multiplier)
                     * self.config.camera.sensitivity;
 
                 if turn != Vec2::ZERO {
@@ -270,45 +265,6 @@ impl EventHandler<'static> for State<'static> {
 
     fn resize_window(&mut self, new_size: PhysicalSize<u32>) {
         self.gpu.resize(new_size);
-    }
-}
-
-impl State<'_> {
-    fn poll_hot_reload(&mut self) {
-        let requests = self.hot_reload.poll(Instant::now());
-
-        if requests.config {
-            let path = self.hot_reload.config_path();
-            match fs::read(path) {
-                Ok(data) => {
-                    let hash = blake3::hash(&data);
-                    if hash != self.config_hash {
-                        self.config_hash = hash;
-                        match ConfigFile::parse(&data) {
-                            Ok(config) => self.pending_config = Some(LiveConfig::from(&config)),
-                            Err(error) => log::warn!("Reloading {}: {error}", path.display()),
-                        }
-                    }
-                }
-                Err(error) => log::warn!("Reloading {}: {error}", path.display()),
-            }
-        }
-
-        let previous_settings = ShaderSettings::from(&self.config);
-        if let Some(update) =
-            send_pending_config(&mut self.pending_config, &mut self.engine_channel.updates)
-        {
-            self.config.update(update);
-            log::info!("Reloaded config.toml");
-        }
-
-        let settings = ShaderSettings::from(&self.config);
-        if requests.shader || settings != previous_settings {
-            match pollster::block_on(self.gpu.reload_shader(settings)) {
-                Ok(()) => log::info!("Reloaded shaders"),
-                Err(error) => log::warn!("Reloading shaders: {error}"),
-            }
-        }
     }
 }
 
