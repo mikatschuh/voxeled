@@ -1,44 +1,28 @@
-# Repository Guidelines
+# Voxel engine development
 
-## Project Structure & Module Organization
-- `server` contains the server
-- `client` contains input, gpu and OS related stuff for a client
-  - `src/main.rs` wires the winit event loop, camera, GPU drawer, and server.
-  - Rendering lives under `src/gpu/` (camera controllers, shaders, textures like `*.png`, mesh/buffer helpers).
-  - Input is in `src/input/`.
-  - A sweep algorithm for physics is implemented in `collision.rs`. 
-- `shared` includes all code that has to run on both
-  - World logic and alot of utilities (the engine)
-  - Voxel types and world generation
-  - Core library entrypoint: `src/lib.rs`
-  - Engine and runtime modules: `src/engine.rs`, `src/task*.rs`, `src/worker.rs`, `src/mpsc.rs`
-  - Domain modules: `src/chunk/`, `src/world_gen/`, `src/physics/`, `src/netcode/`
-  - Experimental/legacy code: `src/deprecated/`
+The desktop client runs the voxel engine locally. `server/` is a very early, independent prototype. Client, engine, input, and shader work can be developed and validated without running the server. Keep server changes and server-specific checks scoped to tasks that explicitly involve the prototype.
 
-## Build, Test, and Development Commands
-- `cargo run` — launch the client with the default window and renderer.
-- `cargo build --release` — optimized build for profiling/distribution.
-- `cargo test` — run unit and integration tests.
-- `cargo fmt` — format Rust sources; run before commits.
-- `cargo clippy --all-targets --all-features` — lint for safety and idioms; treat warnings as actionable.
-- `RUST_LOG=info cargo run` — enable structured logging via `env_logger`.
+## Repository layout
 
-## Coding Style & Naming Conventions
-- Follow rustfmt defaults (4-space indent, trailing commas, ordered `use` blocks).
-- Modules/files use `snake_case`; types use `UpperCamelCase`; functions/locals use `snake_case`.
-- Prefer small, focused modules under existing domains (`gpu`, `input`) rather than new top-level trees.
-- Keep GPU resources (textures/shaders) close to their consumers in `src/gpu/`.
+- `client/` is the desktop application. It handles windowing, the event loop, GPU rendering, and configuration and shader hot reload.
+- `shared/` contains the local `voxine` engine crate, including chunks, world generation, meshing, and physics.
+- `input/` handles keyboard, mouse, and gamepad input.
+- `shader/` contains the WGSL shader sources.
 
-## Testing Guidelines
-- For rendering or threading changes, add deterministic tests where possible and document any non-determinism.
+## Development and validation
 
-## Commit & Pull Request Guidelines
-- Use concise, imperative commit messages (e.g., `fix movement jitter`).
-- PRs should describe behavior changes, performance impact, and test coverage.
-- Include run commands and expected outputs (`cargo test`, `cargo clippy`).
-- Provide screenshots or short clips for rendering changes; note seeds/settings used.
+Run `cargo run -p client` from the repository root so the client can find `config.toml`, `keymap.json`, and `shader/`.
 
-## Security & Configuration Tips
-- Avoid embedding secrets; add configuration via environment variables.
-- Prefer `Result` returns over panics in new I/O or threading paths.
-- Keep dependencies current and favor pinned versions unless explicitly wildcarded.
+- `cargo check -p client -p input -p voxine` checks the desktop app and its local crates.
+- `cargo test -p client -p input -p voxine` runs their tests.
+- `cargo fmt --check -p client -p input -p voxine` checks Rust formatting for those crates.
+
+Cargo may still resolve the prototype's Git dependency because the server is a workspace member.
+
+Keep changes within the existing module boundaries and follow rustfmt conventions. Match verification to the change.
+Screenshots and screen recordings of the running client are unavailable.
+
+## Tests
+
+Add tests only when they provide a useful signal, such as catching a plausible regression or verifying behavior that existing tests miss.
+

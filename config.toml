@@ -30,12 +30,12 @@ solid-map-queue-cap = 100_000
 
 [camera]
 drag = 1
-voxel-friction = 0.3
+voxel-friction = 0.1
 voxel-restitution = 0.04
 jump-impulse = 12
 gravity = 29.43
 standart-speed = 50
 max-speed = 1000
 acc-change-sensitivity = 0.25
-falling-multiplier = 0.15
+falling-multiplier = 0.8
 sensitivity = 0.0025
