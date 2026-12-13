@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use crossbeam::queue::ArrayQueue;
 use rtrb::{PopError, PushError};
@@ -39,17 +42,41 @@ pub enum TryRecvError {
 #[derive(Debug)]
 struct Inner<T> {
     queue: ArrayQueue<T>,
+    closed: AtomicBool,
 }
 
 impl<T> Inner<T> {
     fn new(capacity: usize) -> Self {
         Self {
             queue: ArrayQueue::new(capacity),
+            closed: AtomicBool::new(false),
         }
     }
 }
 
+impl<T> Drop for Receiver<T> {
+    fn drop(&mut self) {
+        self.inner.closed.store(true, Ordering::Relaxed);
+    }
+}
+
 impl<T> Sender<T> {
+    /// Only workers wait for capacity. The engine and renderer never block on a queue.
+    pub(crate) fn push_wait(&self, mut value: T) {
+        while let Err(pending) = self.inner.queue.push(value) {
+            if self.inner.closed.load(Ordering::Relaxed) {
+                return;
+            }
+            value = pending;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Replace the oldest pending value when publishing a newer snapshot.
+    pub fn push_latest(&self, value: T) {
+        self.inner.queue.force_push(value);
+    }
+
     pub fn push(&self, value: T) -> Result<(), PushError<T>> {
         match self.inner.queue.push(value) {
             Ok(()) => Ok(()),

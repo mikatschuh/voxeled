@@ -6,7 +6,7 @@ max-chunks = 100_000
 
 print-tps = true
 print-tps-per = 5
-target-tps = 1
+target-tps = 60
 
 starting-pos = [
     -299.259,

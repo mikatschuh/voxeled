@@ -41,7 +41,7 @@ pub fn block_axis(n: f32) -> i32 {
 pub type MeshReceiver = MpscReceiver<(ChunkID, MeshUpload)>;
 
 pub use chunk::{Chunk, ChunkID, Lod, VoxelType};
-pub use engine::{RenderThreadChannels, Update, engine_thread};
+pub use engine::{PlayerSnapshot, RenderThreadChannels, Update, engine_thread};
 pub use flood_fill::SphereGeneratorAllocations;
 pub use frustum::{Frustum, FrustumAllocations};
 pub use mesh::{Instance, MeshUpload, TextureID};

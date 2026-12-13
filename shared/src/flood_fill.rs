@@ -29,45 +29,57 @@ impl SphereGeneratorAllocations {
         max_chunks: usize,
         mut out: impl FnMut(ChunkID),
     ) {
-        let mut chunk_count: usize = 0;
-        if max_chunks == 0 {
-            return;
+        self.restart(center);
+        let mut remaining = max_chunks;
+        while remaining > 0 && !self.candidates.is_empty() {
+            if let Some(chunk) = self.advance(center, lowest_lod_dst, radius) {
+                out(chunk);
+                remaining -= 1;
+            }
         }
+    }
 
+    pub(crate) fn restart(&mut self, center: Vec3) {
         self.touched.clear();
         self.candidates.clear();
         self.next_lod_candidates.clear();
 
         let base_chunk = ChunkID::from_pos(center, 0);
         self.candidates.push_back(base_chunk);
+    }
 
-        while let Some(chunk) = self.candidates.pop_front() {
-            if (chunk.total_pos().as_vec3() + 0.5 * (1 << chunk.lod) as f32).distance(center)
-                < radius
-            {
-                out(chunk);
-                chunk_count += 1;
-                if chunk_count >= max_chunks {
-                    break;
-                }
-
-                for neighbor in chunk_neighbors(chunk) {
-                    if self.touched.insert(neighbor) {
-                        let parent = neighbor.parent();
-                        let lod = lod_at_dst(lowest_lod_dst, center, parent.center());
-                        if lod == chunk.lod {
-                            self.candidates.push_back(neighbor);
-                        } else if lod > chunk.lod && self.touched.insert(parent) {
-                            self.next_lod_candidates.push_back(parent);
-                        }
+    /// Examine exactly one candidate, including candidates outside the radius.
+    pub(crate) fn advance(
+        &mut self,
+        center: Vec3,
+        lowest_lod_dst: f32,
+        radius: f32,
+    ) -> Option<ChunkID> {
+        let chunk = self.candidates.pop_front()?;
+        let result = if (chunk.total_pos().as_vec3() + 0.5 * (1 << chunk.lod) as f32)
+            .distance(center)
+            < radius
+        {
+            for neighbor in chunk_neighbors(chunk) {
+                if self.touched.insert(neighbor) {
+                    let parent = neighbor.parent();
+                    let lod = lod_at_dst(lowest_lod_dst, center, parent.center());
+                    if lod == chunk.lod {
+                        self.candidates.push_back(neighbor);
+                    } else if lod > chunk.lod && self.touched.insert(parent) {
+                        self.next_lod_candidates.push_back(parent);
                     }
                 }
             }
+            Some(chunk)
+        } else {
+            None
+        };
 
-            if self.candidates.is_empty() {
-                std::mem::swap(&mut self.candidates, &mut self.next_lod_candidates);
-            }
+        if self.candidates.is_empty() {
+            std::mem::swap(&mut self.candidates, &mut self.next_lod_candidates);
         }
+        result
     }
 }
 

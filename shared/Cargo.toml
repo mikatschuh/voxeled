@@ -9,6 +9,7 @@ default = ["renderer"]
 renderer = []
 
 [dependencies]
+arrayvec = "0.7"
 glam = "0.23"
 parking_lot = "*"
 tokio = "*"

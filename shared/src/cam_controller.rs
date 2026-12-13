@@ -3,7 +3,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::physics::{TCBody, Voxel};
+use crate::physics::{Aabb, TCBody, Trajectory, Voxel};
 
 pub fn dir_from_angle(yaw: f32, pitch: f32) -> Vec3 {
     let (sin_pitch, cos_pitch) = pitch.sin_cos();
@@ -30,11 +30,48 @@ pub struct CameraConfig {
     pub sensitivity: f32,
 }
 
-#[derive(Debug, Clone)]
-pub struct CamController {
-    body: TCBody,
-    pending_acc: Vec3,
+#[derive(Debug, Clone, Copy)]
+pub struct PlayerInput {
+    pub camera: CameraController,
+    pub movement: Vec3,
+    // Absolute counter so later render frames cannot overwrite a press.
+    pub jump_count: u64,
+}
 
+impl PlayerInput {
+    pub(crate) fn tick(
+        &self,
+        body: &mut TCBody,
+        dt: f32,
+        jump: bool,
+        voxel: &impl Voxel,
+        config: &CameraConfig,
+    ) -> Trajectory {
+        let walking = !self.camera.free_cam;
+        let mut acceleration = self.camera.acceleration(self.movement);
+        if walking {
+            if Aabb::player(body.pos()).is_on_ground(voxel) {
+                if jump {
+                    body.add_impulse(Vec3::Y * config.jump_impulse);
+                }
+            } else {
+                acceleration = acceleration * 0.1 + Vec3::NEG_Y * config.gravity;
+            }
+        }
+        body.step_with_auto_step(
+            dt,
+            Vec3::splat(config.drag),
+            acceleration,
+            voxel,
+            (config.voxel_restitution, config.voxel_friction),
+            walking,
+        )
+    }
+}
+
+/// View and movement controls. Only the engine owns the simulated body.
+#[derive(Debug, Clone, Copy)]
+pub struct CameraController {
     free_cam: bool,
     speed: f32, // camera speed
 
@@ -46,12 +83,9 @@ pub struct CamController {
     up: Vec3,
 }
 
-impl CamController {
-    pub fn new(pos: Vec3, yaw: f32, pitch: f32, free_cam: bool, config: &CameraConfig) -> Self {
+impl CameraController {
+    pub fn new(yaw: f32, pitch: f32, free_cam: bool, config: &CameraConfig) -> Self {
         let mut controller = Self {
-            body: TCBody::new(pos),
-            pending_acc: Vec3::ZERO,
-
             free_cam,
             speed: config.standart_speed,
 
@@ -78,7 +112,7 @@ impl CamController {
     }
 
     /// Bewegt die Kamera in eine Richtung relativ zur Richtung in die die Kamera zeigt.
-    pub fn add_input(&mut self, input_vector: Vec3, multiplier: f32) {
+    fn acceleration(&self, input_vector: Vec3) -> Vec3 {
         let (yaw_sin, yaw_cos) = self.yaw.sin_cos();
         let forward = if self.free_cam {
             self.dir
@@ -86,40 +120,11 @@ impl CamController {
             Vec3::new(yaw_cos, 0.0, yaw_sin)
         };
         let right = (Vec3::new(-yaw_sin, 0.0, yaw_cos) * self.control_sign()).normalize();
-        let acceleration = self.speed * 0.5 * multiplier;
-        self.pending_acc = (forward * input_vector.x + right * input_vector.z) * acceleration;
+        let mut direction = forward * input_vector.x + right * input_vector.z;
         if self.free_cam {
-            self.pending_acc += self.up * input_vector.y * acceleration;
+            direction += self.up * input_vector.y;
         }
-    }
-
-    pub fn add_acc(&mut self, acc: Vec3) {
-        self.pending_acc += acc;
-    }
-
-    pub fn apply_gravity(&mut self, gravity: f32) {
-        self.add_acc(Vec3::NEG_Y * gravity);
-    }
-
-    /// Queues a one-time velocity change in world units per second.
-    pub fn add_impulse(&mut self, delta_velocity: Vec3) {
-        self.body.add_impulse(delta_velocity);
-    }
-
-    pub fn jump(&mut self, jump_impulse: f32) {
-        self.add_impulse(Vec3::Y * jump_impulse);
-    }
-
-    /// Advances the body through voxel contacts.
-    pub fn advance_pos(&mut self, delta_time: f32, voxel: &impl Voxel, config: &CameraConfig) {
-        self.body.step_with_auto_step(
-            delta_time,
-            Vec3::splat(config.drag),
-            std::mem::take(&mut self.pending_acc),
-            voxel,
-            (config.voxel_restitution, config.voxel_friction),
-            !self.free_cam,
-        );
+        direction * (self.speed * 0.5)
     }
 
     pub fn update_speed(&mut self, change: f32, config: &CameraConfig) {
@@ -139,10 +144,6 @@ impl CamController {
 
     pub fn free_cam(&self) -> bool {
         self.free_cam
-    }
-
-    pub fn pos(&self) -> Vec3 {
-        self.body.pos()
     }
 
     pub fn dir(&self) -> Vec3 {

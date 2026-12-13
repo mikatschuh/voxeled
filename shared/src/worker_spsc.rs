@@ -1,5 +1,3 @@
-use rtrb::PushError;
-
 use crate::{ChunkID, config::WorkerConfig, spsc, worker::Task, worker_pool::WorkerID};
 
 pub struct WorkerSPMC {
@@ -27,30 +25,21 @@ impl WorkerSPMC {
         rx
     }
 
-    pub fn submit_config_update(&mut self, config_update: WorkerConfig) {
-        'outer: for config_queue in &mut self.config_queues {
-            let mut config_update = config_update.clone();
-            loop {
-                config_update = match config_queue.push(config_update) {
-                    Ok(()) => continue 'outer,
-                    Err(PushError::Full(value_back)) => value_back,
-                };
-                std::hint::spin_loop();
-            }
+    pub fn try_submit_config(&mut self, config: &WorkerConfig) -> bool {
+        // Only this producer can consume free slots. Retry the whole broadcast
+        // next tick if any worker is behind.
+        if self.config_queues.iter().any(|q| q.slots() == 0) {
+            return false;
         }
+        for queue in &mut self.config_queues {
+            queue.push(config.clone()).unwrap();
+        }
+        true
     }
 
-    pub fn submit_task(&mut self, chunk: ChunkID, mut task: Task) {
+    pub fn try_submit_task(&mut self, chunk: ChunkID, task: Task) -> bool {
         let bucket = bucket(chunk, self.queues.len());
-        let queue = &mut self.queues[bucket][chunk.lod as usize];
-
-        loop {
-            match queue.push(task) {
-                Ok(()) => return,
-                Err(PushError::Full(v)) => task = v,
-            }
-            std::hint::spin_loop();
-        }
+        self.queues[bucket][chunk.lod as usize].push(task).is_ok()
     }
 
     pub fn len(&self) -> usize {

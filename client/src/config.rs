@@ -223,6 +223,7 @@ impl From<&Config> for EngineConfig {
 
             print_tps_per: value.print_tps_per,
             target_tps: value.target_tps,
+            camera: value.camera.clone(),
 
             worker_count: value.worker_count,
 
@@ -246,6 +247,7 @@ impl From<&LiveConfig> for voxine::config::ConfigUpdate {
             max_chunks: value.max_chunks,
             print_tps_per: value.print_tps_per,
             target_tps: value.target_tps,
+            camera: value.camera.clone(),
         }
     }
 }

@@ -9,8 +9,9 @@ use crate::{
     hot_reload::HotReload,
 };
 use voxine::{
-    ComposableGenerator, DeltaTime, Frustum, Gen3D, Noise, cam_controller::CamController,
-    config::EngineConfig, physics::Aabb,
+    ComposableGenerator, DeltaTime, Frustum, Gen3D, Noise, PlayerSnapshot,
+    cam_controller::{CameraController, PlayerInput},
+    config::EngineConfig,
 };
 
 mod config;
@@ -33,6 +34,8 @@ struct State<'a> {
     gpu: gpu::Gpu<'a>,
 
     engine_channel: voxine::RenderThreadChannels,
+    controls: PlayerInput,
+    snapshot: Option<PlayerSnapshot>,
     config: Config,
 
     hot_reload: HotReload,
@@ -61,9 +64,15 @@ impl EventHandler<'static> for State<'static> {
         println!("world seed: {:16x}", seed);
 
         Self {
+            controls: PlayerInput {
+                camera: CameraController::new(0., 0., true, &config.camera),
+                movement: Vec3::ZERO,
+                jump_count: 0,
+            },
+            snapshot: None,
             engine_channel: voxine::engine_thread(
                 EngineConfig::from(&config),
-                CamController::new(config.starting_pos, 0., 0., true, &config.camera),
+                config.starting_pos,
                 ComposableGenerator::dirt(seed >> 31)
                     /* * ComposableGenerator::gen_2d(
                         voxine::Gen2D {
@@ -149,9 +158,10 @@ impl EventHandler<'static> for State<'static> {
             window.set_cursor_captured(window.focused() && !self.paused);
         }
         let frustum = {
-            let mut camera = self.engine_channel.player.write();
+            let camera = &mut self.controls.camera;
+            let accept_input = !self.paused && window.focused();
 
-            if !self.paused && window.focused() {
+            if accept_input {
                 if input_map.free_cam {
                     camera.toggle_free_cam();
                 }
@@ -178,65 +188,41 @@ impl EventHandler<'static> for State<'static> {
                     camera.update_speed(scroll, &self.config.camera);
                 }
 
-                let prev_cam_pos = camera.pos();
-                if delta_seconds.is_finite() && delta_seconds > 0.0 {
-                    let voxels = self.engine_channel.voxel_collider.read();
-                    if camera.free_cam() {
-                        camera.add_input(self.input_events.clamped_3d_input(), 1.);
-                    } else {
-                        let input_vector = self.input_events.clamped_2d_input();
-                        let input_vector = Vec3::new(input_vector.x, 0., input_vector.y);
-
-                        if Aabb::player(camera.pos()).is_on_ground(&*voxels) {
-                            camera.add_input(input_vector, 1.);
-                            if input_map.jump {
-                                camera.jump(self.config.camera.jump_impulse);
-                            }
-                        } else {
-                            camera.add_input(input_vector, 0.1);
-                            camera.apply_gravity(self.config.camera.gravity);
-                        }
-                    }
-                    camera.advance_pos(delta_seconds, &*voxels, &self.config.camera);
+                self.controls.movement = if camera.free_cam() {
+                    self.input_events.clamped_3d_input()
+                } else {
+                    let movement = self.input_events.clamped_2d_input();
+                    Vec3::new(movement.x, 0., movement.y)
+                };
+                if input_map.jump && !camera.free_cam() {
+                    self.controls.jump_count = self.controls.jump_count.wrapping_add(1);
                 }
-
-                if input_map.status {
-                    let fps = if delta_seconds.is_finite() && delta_seconds > 0.0 {
-                        1.0 / delta_seconds
-                    } else {
-                        0.0
-                    };
-                    let vel_kmh = if delta_seconds.is_finite() && delta_seconds > 0.0 {
-                        (camera.pos() - prev_cam_pos).length() / delta_seconds / 3.6
-                    } else {
-                        0.0
-                    };
-                    println!(
-                        "FPS: {}\tpos: [{}]\tvel: {:+12.5} kmh",
-                        fps,
-                        camera
-                            .pos()
-                            .to_array()
-                            .map(|n| format!("{:+10.3}", n))
-                            .into_iter()
-                            .reduce(|acc, s| acc + ", " + &s)
-                            .unwrap(),
-                        vel_kmh
-                    );
-                }
-
-                self.gpu.update_view(View::new(
-                    camera.pos(),
-                    camera.dir(),
-                    if camera.up().signum().y >= 0. {
-                        Vec3::Y
-                    } else {
-                        Vec3::NEG_Y
-                    },
-                ));
+            } else {
+                self.controls.movement = Vec3::ZERO;
             }
+            self.engine_channel.inputs.push_latest(self.controls);
+            if let Ok(snapshot) = self.engine_channel.trajectories.pop() {
+                self.snapshot = Some(snapshot);
+            }
+            let now = std::time::Instant::now();
+            let pos = self
+                .snapshot
+                .as_ref()
+                .map_or(self.config.starting_pos, |s| s.sample(now));
+            let camera = &self.controls.camera;
+            if accept_input && input_map.status {
+                let fps = if delta_seconds > 0.0 {
+                    delta_seconds.recip()
+                } else {
+                    0.0
+                };
+                let speed = self.snapshot.as_ref().map_or(0.0, PlayerSnapshot::speed);
+                println!("FPS: {fps}\tpos: {pos:?}\tvel: {:+12.5} kmh", speed * 3.6);
+            }
+            self.gpu
+                .update_view(View::new(pos, camera.dir(), camera.up()));
             Frustum {
-                cam_pos: camera.pos() / 32.,
+                cam_pos: pos / 32.,
                 direction: camera.dir(),
                 fov: self.config.fov,
                 aspect_ratio: window.aspect_ratio,
@@ -268,6 +254,8 @@ impl EventHandler<'static> for State<'static> {
             .set_mouse_wheel_active(window.focused() && !self.paused);
         window.set_cursor_captured(window.focused() && !self.paused);
         if !window.focused() {
+            self.controls.movement = Vec3::ZERO;
+            self.engine_channel.inputs.push_latest(self.controls);
             self.input_events.clear_input();
         }
     }

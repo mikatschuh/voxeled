@@ -13,6 +13,7 @@ pub struct EngineConfig {
 
     pub print_tps_per: Option<f64>,
     pub target_tps: f64,
+    pub camera: crate::cam_controller::CameraConfig,
 
     pub worker_count: usize,
 
@@ -36,6 +37,7 @@ pub struct ConfigUpdate {
 
     pub print_tps_per: Option<f64>,
     pub target_tps: f64,
+    pub camera: crate::cam_controller::CameraConfig,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,6 +73,7 @@ impl EngineConfig {
             max_chunks,
             print_tps_per,
             target_tps,
+            camera,
         } = update;
 
         self.full_detail_distance = full_detail_distance;
@@ -80,5 +83,6 @@ impl EngineConfig {
         self.max_chunks = max_chunks;
         self.print_tps_per = print_tps_per;
         self.target_tps = target_tps;
+        self.camera = camera;
     }
 }

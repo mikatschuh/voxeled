@@ -10,6 +10,60 @@ const MAX_CONTACTS_PER_STEP: usize = 16;
 const RESTING_SPEED: f32 = 0.05;
 const AUTO_STEP_HEIGHT: f32 = 1.0;
 
+// Start, up to four endpoints per contact (hit, lift, traverse, land), and end.
+const MAX_POINTS: usize = 2 + 4 * MAX_CONTACTS_PER_STEP;
+
+#[derive(Clone, Debug)]
+pub struct Trajectory {
+    points: arrayvec::ArrayVec<(f32, DVec3), MAX_POINTS>,
+}
+
+impl Trajectory {
+    fn stationary(pos: DVec3) -> Self {
+        let mut points = arrayvec::ArrayVec::new();
+        points.push((0.0, pos));
+        Self { points }
+    }
+
+    pub fn sample(&self, alpha: f32) -> Vec3 {
+        let alpha = alpha.clamp(0.0, 1.0);
+        let mut prev = self.points[0];
+        for &(time, pos) in &self.points[1..] {
+            if alpha < time {
+                let fraction = (alpha - prev.0) / (time - prev.0);
+                return prev.1.lerp(pos, f64::from(fraction)).as_vec3();
+            }
+            prev = (time, pos);
+        }
+        prev.1.as_vec3()
+    }
+
+    // Only the forward sweep consumes simulation time. Share its visual time
+    // across the three accepted sweeps at constant speed along the path.
+    fn climb(&mut self, step: &StepUp, end: f32) {
+        let (start, pos) = *self.points.last().unwrap();
+        let lift = pos.distance(step.raised);
+        let across = step.raised.distance(step.forward);
+        let down = step.forward.distance(step.landing);
+        let duration = end - start;
+        let total = lift + across + down;
+        self.points
+            .push((start + duration * (lift / total) as f32, step.raised));
+        self.points.push((
+            (start + duration * ((lift + across) / total) as f32).min(end),
+            step.forward,
+        ));
+        self.points.push((end, step.landing));
+    }
+}
+
+struct StepUp {
+    raised: DVec3,
+    forward: DVec3,
+    landing: DVec3,
+    fraction: f32,
+}
+
 fn snap_to_contact(pos: &mut DVec3, hit: &SweepHit) {
     let face_offset = if hit.normal > 0.0 {
         PLAYER_MIN_EXTENTS[hit.axis]
@@ -24,7 +78,7 @@ fn try_step_up(
     voxel: &impl Voxel,
     wall: &SweepHit,
     mut forward: Vec3,
-) -> Option<(DVec3, f32)> {
+) -> Option<StepUp> {
     forward.y = 0.0;
     let start = Aabb::player_at(pos);
     if voxel.volume_collides(start.blocks()) || !start.is_on_ground(voxel) {
@@ -54,12 +108,18 @@ fn try_step_up(
         return None;
     }
 
+    let forward = raised_pos;
     let landing = Aabb::player_at(raised_pos).first_hit(voxel, -up)?;
     if landing.boundary <= start.min.y {
         return None;
     }
     snap_to_contact(&mut raised_pos, &landing);
-    Some((raised_pos, fraction))
+    Some(StepUp {
+        raised: pos + up.as_dvec3(),
+        forward,
+        landing: raised_pos,
+        fraction,
+    })
 }
 
 fn apply_friction(velocity: &mut Vec3, axis: usize, speed_limit: f32) {
@@ -149,7 +209,8 @@ impl TCBody {
         voxel: &impl Voxel,
         (restitution, friction): (f32, f32),
         auto_step: bool,
-    ) {
+    ) -> Trajectory {
+        let mut path = Trajectory::stationary(self.pos);
         self.velocity += std::mem::take(&mut self.pending_impulse);
         let mut support = Vec3::ZERO;
         let mut remaining = time;
@@ -171,6 +232,7 @@ impl TCBody {
             let Some(hit) = Aabb::player_at(self.pos).first_hit(voxel, displacement) else {
                 self.pos += displacement.as_dvec3();
                 self.velocity = end_velocity;
+                remaining = 0.0;
                 break;
             };
 
@@ -186,6 +248,7 @@ impl TCBody {
                 elapsed,
             );
             remaining -= elapsed;
+            path.points.push((1.0 - remaining / time, self.pos));
 
             if auto_step && hit.axis != 1 && self.velocity.y <= 0.0 && remaining > 0.0 {
                 let mut grounded_acceleration = acceleration;
@@ -204,12 +267,12 @@ impl TCBody {
                     remaining,
                 );
                 let forward = (grounded_velocity + end_velocity) * (0.5 * remaining);
-                if let Some((pos, fraction)) = try_step_up(self.pos, voxel, &hit, forward) {
-                    self.pos = pos;
+                if let Some(step) = try_step_up(self.pos, voxel, &hit, forward) {
+                    self.pos = step.landing;
                     acceleration = grounded_acceleration;
                     support = grounded_support;
                     // A second riser can stop the raised sweep before the tick ends.
-                    let elapsed = remaining * fraction;
+                    let elapsed = remaining * step.fraction;
                     self.velocity = velocity_after(
                         grounded_velocity,
                         acceleration,
@@ -219,6 +282,7 @@ impl TCBody {
                         elapsed,
                     );
                     remaining -= elapsed;
+                    path.climb(&step, 1.0 - remaining / time);
                     continue;
                 }
             }
@@ -238,6 +302,11 @@ impl TCBody {
             let normal_change = self.velocity[hit.axis] * hit.normal - normal_speed;
             apply_friction(&mut self.velocity, hit.axis, friction * normal_change);
         }
+        // If the contact limit was reached, hold the last safe position.
+        if remaining == 0.0 {
+            path.points.push((1.0, self.pos));
+        }
+        path
     }
 
     pub fn pos(&self) -> Vec3 {
@@ -344,6 +413,26 @@ mod tests {
                 assert_eq!(body.velocity, direction.as_vec3() * 2.25);
             }
         }
+    }
+
+    #[test]
+    fn step_trajectory_lifts_before_crossing_the_riser() {
+        let terrain = StepTerrain(&[IVec3::new(1, 1, 0)]);
+        let start = Vec3::new(0.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5);
+        let mut body = TCBody::new(start);
+        body.add_impulse(Vec3::X);
+        let path =
+            body.step_with_auto_step(1.0, Vec3::ZERO, Vec3::ZERO, &terrain, (0.0, 0.0), true);
+        let contact_x = 1.0 - PLAYER_MAX_EXTENTS.x;
+        let lifting = path.sample(0.3);
+        assert!(lifting.y > start.y && lifting.y < start.y + 1.0);
+        assert!((lifting.x - contact_x).abs() < 1e-6);
+        for i in 0..=100 {
+            let pos = path.sample(i as f32 / 100.0);
+            assert!(pos.x <= contact_x + 1e-6 || pos.y >= start.y + 1.0);
+        }
+        assert_eq!(path.sample(0.0), start);
+        assert_eq!(path.sample(1.5), body.pos());
     }
 
     #[test]
@@ -558,6 +647,18 @@ mod tests {
         // The chord hits after 0.25 s. Impact speed is 3, then gravity acts for 0.75 s.
         assert!((body.pos().y - (2.125 + PLAYER_MIN_EXTENTS.y)).abs() < 0.00001);
         assert!(body.velocity.abs_diff_eq(Vec3::ZERO, 0.00001));
+    }
+
+    #[test]
+    fn trajectory_reaches_the_wall_at_impact_before_rebounding() {
+        let mut body = TCBody::new(Vec3::splat(0.5));
+        body.add_impulse(Vec3::X);
+        let path =
+            body.step_with_auto_step(0.15, Vec3::ZERO, Vec3::ZERO, &Walls, (1.0, 0.0), false);
+        let wall = 1.0 - PLAYER_MAX_EXTENTS.x;
+        assert!((path.sample((wall - 0.5) / 0.15).x - wall).abs() < 1e-6);
+        assert!(path.sample(1.0).x < wall);
+        assert_eq!(path.sample(1.0), body.pos());
     }
 
     #[test]
