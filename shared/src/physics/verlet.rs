@@ -76,13 +76,23 @@ fn apply_friction(velocity: &mut Vec3, axis: usize, speed_limit: f32) {
 }
 
 fn velocity_after(
-    velocity: Vec3,
+    mut velocity: Vec3,
     acceleration: Vec3,
+    drag: Vec3,
     support: Vec3,
     friction: f32,
     time: f32,
 ) -> Vec3 {
-    let mut velocity = velocity + acceleration * time;
+    // Solve dv/dt = a - k*v over this interval before applying contact friction.
+    for (axis, k) in drag.to_array().into_iter().enumerate() {
+        if k == 0.0 {
+            velocity[axis] += acceleration[axis] * time;
+        } else {
+            let exponent = -k * time;
+            velocity[axis] =
+                velocity[axis] * exponent.exp() + acceleration[axis] * (-exponent.exp_m1() / k);
+        }
+    }
     for (axis, load) in support.to_array().into_iter().enumerate() {
         apply_friction(&mut velocity, axis, friction * load * time);
     }
@@ -111,10 +121,11 @@ impl TCBody {
     }
 
     /// Advances the body using one Coulomb coefficient for sticking and sliding.
+    /// `drag` gives the linear drag rate per axis in inverse seconds. Zero disables drag.
     pub fn step(
         &mut self,
         time: f32,
-        damping: Vec3,
+        drag: Vec3,
         acceleration: Vec3,
         voxel: &impl Voxel,
         restitution: f32,
@@ -122,7 +133,7 @@ impl TCBody {
     ) {
         self.step_with_auto_step(
             time,
-            damping,
+            drag,
             acceleration,
             voxel,
             (restitution, friction),
@@ -133,13 +144,13 @@ impl TCBody {
     pub(crate) fn step_with_auto_step(
         &mut self,
         time: f32,
-        damping: Vec3,
+        drag: Vec3,
         mut acceleration: Vec3,
         voxel: &impl Voxel,
         (restitution, friction): (f32, f32),
         auto_step: bool,
     ) {
-        self.velocity = self.velocity * damping + std::mem::take(&mut self.pending_impulse);
+        self.velocity += std::mem::take(&mut self.pending_impulse);
         let mut support = Vec3::ZERO;
         let mut remaining = time;
         for _ in 0..MAX_CONTACTS_PER_STEP {
@@ -148,8 +159,14 @@ impl TCBody {
             }
 
             // Sweep one straight chord for the remaining time under acceleration.
-            let end_velocity =
-                velocity_after(self.velocity, acceleration, support, friction, remaining);
+            let end_velocity = velocity_after(
+                self.velocity,
+                acceleration,
+                drag,
+                support,
+                friction,
+                remaining,
+            );
             let displacement = (self.velocity + end_velocity) * (0.5 * remaining);
             let Some(hit) = Aabb::player_at(self.pos).first_hit(voxel, displacement) else {
                 self.pos += displacement.as_dvec3();
@@ -160,7 +177,14 @@ impl TCBody {
             let elapsed = remaining * hit.fraction;
             self.pos += displacement.as_dvec3() * f64::from(hit.fraction);
             snap_to_contact(&mut self.pos, &hit);
-            self.velocity = velocity_after(self.velocity, acceleration, support, friction, elapsed);
+            self.velocity = velocity_after(
+                self.velocity,
+                acceleration,
+                drag,
+                support,
+                friction,
+                elapsed,
+            );
             remaining -= elapsed;
 
             if auto_step && hit.axis != 1 && self.velocity.y <= 0.0 && remaining > 0.0 {
@@ -174,6 +198,7 @@ impl TCBody {
                 let end_velocity = velocity_after(
                     grounded_velocity,
                     grounded_acceleration,
+                    drag,
                     grounded_support,
                     friction,
                     remaining,
@@ -185,8 +210,14 @@ impl TCBody {
                     support = grounded_support;
                     // A second riser can stop the raised sweep before the tick ends.
                     let elapsed = remaining * fraction;
-                    self.velocity =
-                        velocity_after(grounded_velocity, acceleration, support, friction, elapsed);
+                    self.velocity = velocity_after(
+                        grounded_velocity,
+                        acceleration,
+                        drag,
+                        support,
+                        friction,
+                        elapsed,
+                    );
                     remaining -= elapsed;
                     continue;
                 }
@@ -296,7 +327,7 @@ mod tests {
                 for _ in 0..ticks {
                     body.step_with_auto_step(
                         1.0 / ticks as f32,
-                        Vec3::ONE,
+                        Vec3::ZERO,
                         Vec3::NEG_Y * 10.0,
                         &terrain,
                         (0.0, 0.0),
@@ -327,7 +358,7 @@ mod tests {
             body.add_impulse(Vec3::X * speed);
             body.step_with_auto_step(
                 1.0,
-                Vec3::ONE,
+                Vec3::ZERO,
                 Vec3::NEG_Y * 10.0,
                 &StepTerrain(blocks),
                 (0.0, 0.0),
@@ -352,7 +383,7 @@ mod tests {
             body.add_impulse(Vec3::new(3.0, vertical_speed, 0.0));
             body.step_with_auto_step(
                 1.0 / 30.0,
-                Vec3::ONE,
+                Vec3::ZERO,
                 Vec3::NEG_Y * gravity,
                 &terrain,
                 (0.0, 0.0),
@@ -384,14 +415,21 @@ mod tests {
         for (start_z, direction) in [(-0.5, 1.0), (1.5, -1.0)] {
             let mut body = TCBody::new(Vec3::new(0.5, 4.0, start_z));
             body.add_impulse(Vec3::Z * direction * 2.0);
-            body.step(0.25, Vec3::ONE, Vec3::ZERO, &ZWall, 0.0, 0.0);
+            body.step(0.25, Vec3::ZERO, Vec3::ZERO, &ZWall, 0.0, 0.0);
             assert_eq!(
                 body.velocity.z, 0.0,
                 "initial impact in direction {direction}"
             );
 
             for _ in 0..24 {
-                body.step(0.1, Vec3::ONE, Vec3::Z * direction * 10.0, &ZWall, 0.0, 0.0);
+                body.step(
+                    0.1,
+                    Vec3::ZERO,
+                    Vec3::Z * direction * 10.0,
+                    &ZWall,
+                    0.0,
+                    0.0,
+                );
             }
             let hitbox = Aabb::player_at(body.pos);
             let face = if direction > 0.0 {
@@ -408,18 +446,47 @@ mod tests {
     fn impulses_accumulate_and_are_applied_once() {
         for fps in [30.0, 60.0, 240.0] {
             let dt: f32 = 1.0 / fps;
-            let damping = Vec3::splat((-dt).exp());
             let mut body = TCBody::new(Vec3::ZERO);
             body.add_impulse(Vec3::Y);
             body.add_impulse(Vec3::Y * 2.3);
 
-            body.step(dt, damping, Vec3::ZERO, &Empty, 0.0, 0.0);
+            body.step(dt, Vec3::ZERO, Vec3::ZERO, &Empty, 0.0, 0.0);
             assert_eq!(body.velocity, Vec3::Y * 3.3);
             assert!((body.pos().y - 3.3 * dt).abs() < 0.00001);
 
-            body.step(dt, damping, Vec3::ZERO, &Empty, 0.0, 0.0);
-            assert_eq!(body.velocity, Vec3::Y * 3.3 * damping);
+            body.step(dt, Vec3::ZERO, Vec3::ZERO, &Empty, 0.0, 0.0);
+            assert_eq!(body.velocity, Vec3::Y * 3.3);
         }
+    }
+
+    #[test]
+    fn drag_and_acceleration_give_the_same_velocity_across_tick_sizes() {
+        for ticks in [1, 30, 240] {
+            let mut body = TCBody::new(Vec3::ZERO);
+            for _ in 0..ticks {
+                body.step(
+                    1.0 / ticks as f32,
+                    Vec3::X * 2.0,
+                    Vec3::X * 6.0,
+                    &Empty,
+                    0.0,
+                    0.0,
+                );
+            }
+            let expected = 3.0 * (1.0 - (-2.0_f32).exp());
+            assert!((body.velocity.x - expected).abs() < 0.00001);
+        }
+    }
+
+    #[test]
+    fn wall_bounces_preserve_tangential_drag_and_apply_impulse_once() {
+        let mut body = TCBody::new(Vec3::splat(0.5));
+        body.add_impulse(Vec3::new(1.0, 3.3, 1.0));
+        body.step(0.3, Vec3::Z * 2.0, Vec3::Z * 4.0, &Walls, 1.0, 0.0);
+
+        // Two elastic bounces reverse X twice. Y is undamped and Z tends toward 2.
+        let expected = Vec3::new(1.0, 3.3, 2.0 - (-0.6_f32).exp());
+        assert!(body.velocity.abs_diff_eq(expected, 0.00001));
     }
 
     #[test]
@@ -431,7 +498,7 @@ mod tests {
             for _ in 0..fps {
                 body.step(
                     1.0 / fps as f32,
-                    Vec3::ONE,
+                    Vec3::ZERO,
                     Vec3::NEG_Y * 9.81,
                     &Empty,
                     0.0,
@@ -452,7 +519,7 @@ mod tests {
             for _ in 0..frames_per_second {
                 body.step(
                     1.0 / frames_per_second as f32,
-                    Vec3::ONE,
+                    Vec3::ZERO,
                     gravity,
                     &Empty,
                     0.0,
@@ -468,7 +535,14 @@ mod tests {
     fn resting_contact_cancels_gravity_while_allowing_horizontal_motion() {
         let mut body = TCBody::new(Vec3::new(0.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5));
         for _ in 0..2 {
-            body.step(0.5, Vec3::ONE, Vec3::new(2.0, -10.0, 0.0), &Floor, 0.5, 0.0);
+            body.step(
+                0.5,
+                Vec3::ZERO,
+                Vec3::new(2.0, -10.0, 0.0),
+                &Floor,
+                0.5,
+                0.0,
+            );
         }
 
         assert_eq!(body.pos(), Vec3::new(1.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5));
@@ -479,7 +553,7 @@ mod tests {
     fn bounce_uses_impact_velocity_and_integrates_gravity_afterward() {
         let mut body = TCBody::new(Vec3::new(0.5, 2.0 + PLAYER_MIN_EXTENTS.y, 0.5));
         body.add_impulse(Vec3::NEG_Y * 2.0);
-        body.step(1.0, Vec3::ONE, Vec3::NEG_Y * 4.0, &Floor, 1.0, 0.0);
+        body.step(1.0, Vec3::ZERO, Vec3::NEG_Y * 4.0, &Floor, 1.0, 0.0);
 
         // The chord hits after 0.25 s. Impact speed is 3, then gravity acts for 0.75 s.
         assert!((body.pos().y - (2.125 + PLAYER_MIN_EXTENTS.y)).abs() < 0.00001);
@@ -492,14 +566,14 @@ mod tests {
         body.add_impulse(Vec3::new(1.0, 0.0, 0.25));
         let gap = 1.0 - PLAYER_MIN_EXTENTS.x - PLAYER_MAX_EXTENTS.x;
         let expected_x = 0.5 + 0.3 - 2.0 * gap;
-        body.step(0.3, Vec3::ONE, Vec3::ZERO, &Walls, 1.0, 0.0);
+        body.step(0.3, Vec3::ZERO, Vec3::ZERO, &Walls, 1.0, 0.0);
         assert!(
             body.pos()
                 .abs_diff_eq(Vec3::new(expected_x, 0.5, 0.575), 0.00001)
         );
         assert_eq!(body.velocity, Vec3::new(1.0, 0.0, 0.25));
 
-        body.step(0.05, Vec3::ONE, Vec3::ZERO, &Walls, 1.0, 0.0);
+        body.step(0.05, Vec3::ZERO, Vec3::ZERO, &Walls, 1.0, 0.0);
         assert!(
             body.pos()
                 .abs_diff_eq(Vec3::new(expected_x + 0.05, 0.5, 0.5875), 0.00001)
@@ -512,7 +586,7 @@ mod tests {
         let wall_contact = 1.0 - f64::from(PLAYER_MIN_EXTENTS.x);
         body.pos.x = wall_contact - 0.125;
         body.add_impulse(Vec3::X);
-        body.step(0.125, Vec3::ONE, Vec3::ZERO, &Walls, 0.5, 0.0);
+        body.step(0.125, Vec3::ZERO, Vec3::ZERO, &Walls, 0.5, 0.0);
 
         assert_eq!(body.pos.x, wall_contact);
         assert_eq!(body.velocity, Vec3::NEG_X * 0.5);
@@ -525,7 +599,7 @@ mod tests {
             let mut body = TCBody::new(Vec3::splat(0.5));
             body.pos.x = wall_contact - 0.125;
             body.add_impulse(Vec3::new(1.0, 0.75 * tangent, tangent));
-            body.step(0.125, Vec3::ONE, Vec3::ZERO, &Walls, 0.5, 0.5);
+            body.step(0.125, Vec3::ZERO, Vec3::ZERO, &Walls, 0.5, 0.5);
 
             assert!(
                 body.velocity
@@ -542,7 +616,7 @@ mod tests {
             for _ in 0..ticks {
                 body.step(
                     1.0 / ticks as f32,
-                    Vec3::ONE,
+                    Vec3::ZERO,
                     Vec3::NEG_Y * 10.0,
                     &Floor,
                     0.5,
@@ -560,11 +634,11 @@ mod tests {
         let start = Vec3::new(0.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5);
         let mut body = TCBody::new(start);
         let acceleration = Vec3::new(2.0, -10.0, 0.0);
-        body.step(0.25, Vec3::ONE, acceleration, &Floor, 0.5, 0.25);
+        body.step(0.25, Vec3::ZERO, acceleration, &Floor, 0.5, 0.25);
         assert_eq!(body.velocity, Vec3::ZERO);
         assert_eq!(body.pos(), start);
 
-        body.step(0.25, Vec3::ONE, acceleration, &Empty, 0.5, 0.25);
+        body.step(0.25, Vec3::ZERO, acceleration, &Empty, 0.5, 0.25);
         assert_eq!(body.velocity, acceleration * 0.25);
     }
 }

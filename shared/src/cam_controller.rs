@@ -112,14 +112,9 @@ impl CamController {
 
     /// Advances the body through voxel contacts.
     pub fn advance_pos(&mut self, delta_time: f32, voxel: &impl Voxel, config: &CameraConfig) {
-        let drag = (-config.drag * delta_time).exp();
-        let mut damping = Vec3::splat(drag);
-        if !self.free_cam {
-            damping.y = 1.0;
-        }
         self.body.step_with_auto_step(
             delta_time,
-            damping,
+            Vec3::splat(config.drag),
             std::mem::take(&mut self.pending_acc),
             voxel,
             (config.voxel_restitution, config.voxel_friction),
