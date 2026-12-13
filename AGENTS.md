@@ -26,3 +26,7 @@ Screenshots and screen recordings of the running client are unavailable.
 
 Add tests only when they provide a useful signal, such as catching a plausible regression or verifying behavior that existing tests miss.
 
+## Style Guidelines 
+
+Try to not overuse internal state and abstraction, only use abstraction when it inherent to the problem. 
+For example when having a component like the Camera Controller, thread configuration to it per function call, it shouldn't own any itself.

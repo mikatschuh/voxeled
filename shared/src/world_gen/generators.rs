@@ -71,7 +71,7 @@ impl ComposableGenerator {
     }
 
     pub fn dirt(seed: Seed) -> Self {
-        Self::full(VoxelTypes::Dirt0)
+        Self::full(VoxelTypes::Dirt1)
             * Self::gen_3d(
                 Gen3D {
                     noise: Noise::new(seed as u32),
@@ -79,7 +79,16 @@ impl ComposableGenerator {
                     scale: DVec3::splat(30.),
                     predicate: Box::new(|x: f64| x >= 0.5 || x.is_nan()),
                 },
-                VoxelTypes::Dirt1,
+                VoxelTypes::Dirt0,
+            )
+            * Self::gen_3d(
+                Gen3D {
+                    noise: Noise::new(seed as u32),
+                    octaves: 3,
+                    scale: DVec3::splat(10.),
+                    predicate: Box::new(|x: f64| x >= 0.7 || x.is_nan()),
+                },
+                VoxelTypes::Stone,
             )
     }
 

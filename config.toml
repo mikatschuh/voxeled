@@ -1,7 +1,7 @@
-full-detail-distance = 200
-full-detail-generation-distance = 200
+full-detail-distance = 400
+full-detail-generation-distance = 400
 task-cancelation-lod-threshold = 2
-render-distance = 10_000
+render-distance = 2000
 max-chunks = 100_000
 
 print-tps = true
@@ -31,7 +31,7 @@ collider-queue-cap = 100_000
 solid-map-queue-cap = 100_000
 
 [camera]
-drag = 1
+drag = 0.2
 voxel-friction = 0.1
 voxel-restitution = 0.04
 jump-impulse = 12

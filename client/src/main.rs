@@ -78,11 +78,20 @@ impl EventHandler<'static> for State<'static> {
                     * ComposableGenerator::gen_3d(
                         Gen3D {
                             noise: Noise::new(seed as u32),
-                            octaves: 8,
-                            scale: DVec3::splat(1000.),
-                            predicate: Box::new(|x: f64| x * (1. - (-x / 0.1).exp()) < 0.6),
+                            octaves: 1,
+                            scale: DVec3::splat(70.),
+                            predicate: Box::new(|x: f64| x * (1. - (-x / 0.3).exp()) < 0.6),
                         },
                         voxine::VoxelTypes::Air,
+                    )* ComposableGenerator::gen_2d(
+                        voxine::Gen2D {
+                            invert: false,
+                            noise: Noise::new((seed ^ 0x19_af_2b_7c_e8_9a_7d_d3) as u32),
+                            octaves: 13,
+                            base_height: -1000.,
+                            scale: DVec3::new(10_000., 15., 10_000.),
+                        },
+                        voxine::VoxelTypes::Stone,
                     ), /* * ComposableGenerator::gen_3d(
                            Gen3D {
                                noise: Noise::new(seed as u32),
