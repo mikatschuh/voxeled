@@ -144,6 +144,7 @@ impl State<'_> {
             };
             if self.engine_channel.updates.push(update).is_ok() {
                 self.config.update(live_config);
+                self.gpu.set_present_mode(self.config.vsync.into());
                 self.pending_config_update = None;
                 log::info!("Reloaded config.toml");
             }

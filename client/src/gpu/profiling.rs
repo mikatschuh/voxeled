@@ -24,14 +24,9 @@ pub struct PerformanceStats {
     last_report: Instant,
     pub frames: u32,
     pub mesh_updates: u32,
-    pub uploaded_bytes: u64,
     pub visible_chunks: u64,
     pub visible_faces: u64,
-    pub mesh_update_time: TimingAccumulator,
-    pub acquire_time: TimingAccumulator,
     pub main_pass_time: TimingAccumulator,
-    pub post_process_time: TimingAccumulator,
-    pub submit_present_time: TimingAccumulator,
     pub total_draw_time: TimingAccumulator,
 }
 
@@ -41,14 +36,9 @@ impl PerformanceStats {
             last_report: Instant::now(),
             frames: 0,
             mesh_updates: 0,
-            uploaded_bytes: 0,
             visible_chunks: 0,
             visible_faces: 0,
-            mesh_update_time: TimingAccumulator::default(),
-            acquire_time: TimingAccumulator::default(),
             main_pass_time: TimingAccumulator::default(),
-            post_process_time: TimingAccumulator::default(),
-            submit_present_time: TimingAccumulator::default(),
             total_draw_time: TimingAccumulator::default(),
         }
     }
@@ -100,14 +90,9 @@ impl PerformanceStats {
         self.last_report = Instant::now();
         self.frames = 0;
         self.mesh_updates = 0;
-        self.uploaded_bytes = 0;
         self.visible_chunks = 0;
         self.visible_faces = 0;
-        self.mesh_update_time.reset();
-        self.acquire_time.reset();
         self.main_pass_time.reset();
-        self.post_process_time.reset();
-        self.submit_present_time.reset();
         self.total_draw_time.reset();
     }
 }

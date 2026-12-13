@@ -115,11 +115,7 @@ impl EventHandler<'static> for State<'static> {
                        )*/
             )
             .unwrap(),
-            gpu: pollster::block_on(gpu::Gpu::connect_to(
-                window,
-                wgpu::PresentMode::AutoVsync,
-                &config,
-            )),
+            gpu: pollster::block_on(gpu::Gpu::connect_to(window, &config)),
 
             hot_reload,
             config_hash,
@@ -232,6 +228,7 @@ impl EventHandler<'static> for State<'static> {
             }
         };
 
+        self.gpu.set_print_perf(self.config.print_perf);
         if self.change_mesh {
             self.gpu.update_mesh(
                 &mut self.engine_channel.mesh_updates,

@@ -4,6 +4,22 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use voxine::{cam_controller::CameraConfig, config::EngineConfig};
 
+#[derive(Deserialize, Serialize, Clone, Copy, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Vsync {
+    On,
+    Off,
+}
+
+impl From<Vsync> for wgpu::PresentMode {
+    fn from(vsync: Vsync) -> Self {
+        match vsync {
+            Vsync::On => Self::AutoVsync,
+            Vsync::Off => Self::AutoNoVsync,
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(rename_all = "kebab-case")]
 pub struct ConfigFile {
@@ -18,6 +34,9 @@ pub struct ConfigFile {
     pub target_tps: f64,
 
     pub camera: CameraConfig,
+
+    pub vsync: Vsync,
+    pub print_perf: bool,
     pub gpu_mesh_upload_time: f64,
     pub gamepad_scrolling_multiplier: f32,
     pub stick_multiplier: [f32; 2],
@@ -48,6 +67,8 @@ pub struct Config {
     pub target_tps: f64,
 
     pub camera: CameraConfig,
+    pub vsync: Vsync,
+    pub print_perf: bool,
     pub gpu_mesh_upload_time: f64,
     pub gamepad_scrolling_multiplier: f32,
     pub stick_multiplier: Vec2,
@@ -95,6 +116,8 @@ pub struct LiveConfig {
     pub target_tps: f64,
 
     pub camera: CameraConfig,
+    pub vsync: Vsync,
+    pub print_perf: bool,
     pub gpu_mesh_upload_time: f64,
     pub gamepad_scrolling_multiplier: f32,
     pub stick_multiplier: Vec2,
@@ -152,6 +175,8 @@ impl ConfigFile {
             target_tps: self.target_tps,
 
             camera: self.camera,
+            vsync: self.vsync,
+            print_perf: self.print_perf,
             gpu_mesh_upload_time: self.gpu_mesh_upload_time,
             stick_multiplier: self.stick_multiplier.into(),
             gamepad_scrolling_multiplier: self.gamepad_scrolling_multiplier,
@@ -206,6 +231,8 @@ impl From<&Config> for LiveConfig {
             target_tps: value.target_tps,
 
             camera: value.camera.clone(),
+            vsync: value.vsync,
+            print_perf: value.print_perf,
             gpu_mesh_upload_time: value.gpu_mesh_upload_time,
             gamepad_scrolling_multiplier: value.gamepad_scrolling_multiplier,
             stick_multiplier: value.stick_multiplier,
@@ -263,6 +290,8 @@ impl Config {
             print_tps_per,
             target_tps,
             camera,
+            vsync,
+            print_perf,
             gpu_mesh_upload_time,
             stick_multiplier,
             gamepad_scrolling_multiplier,
@@ -276,6 +305,8 @@ impl Config {
         self.print_tps_per = print_tps_per;
         self.target_tps = target_tps;
         self.camera = camera;
+        self.vsync = vsync;
+        self.print_perf = print_perf;
         self.gpu_mesh_upload_time = gpu_mesh_upload_time;
         self.stick_multiplier = stick_multiplier;
         self.gamepad_scrolling_multiplier = gamepad_scrolling_multiplier;

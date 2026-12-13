@@ -61,7 +61,7 @@ pub struct Gpu<'a> {
     vram_cache: gpu_allocator::GPUSlotAllocator,
     mesh_map: HashMap<voxine::ChunkID, ([u64; 6], u64, gpu_allocator::SlotID)>,
     frustum_allocs: voxine::FrustumAllocations,
-    perf_stats: PerformanceStats,
+    perf_stats: Option<PerformanceStats>,
 }
 
 #[repr(C)]
@@ -81,12 +81,7 @@ struct ChunkPushConstant {
 
 impl<'a> Gpu<'a> {
     /// Diese Funktion erstellt einen Drawer der mit dem aktuellen Fenster verbunden ist.
-    /// Außerdem nimmt sie einen PresentMode entgegen mit dem auf das Fenster gezeichnet werden soll.
-    pub async fn connect_to(
-        window: &'a winit::window::Window,
-        present_mode: wgpu::PresentMode,
-        config: &Config,
-    ) -> Gpu<'a> {
+    pub async fn connect_to(window: &'a winit::window::Window, config: &Config) -> Gpu<'a> {
         let PhysicalSize { width, height } = window.inner_size();
 
         // The instance is a handle to our GPU
@@ -137,7 +132,7 @@ impl<'a> Gpu<'a> {
                 .unwrap_or(surface_caps.formats[0]),
             width: size.width,
             height: size.height,
-            present_mode, // surface_caps.present_modes[0] will select it at runtime
+            present_mode: config.vsync.into(),
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
@@ -358,7 +353,7 @@ impl<'a> Gpu<'a> {
             config: surface_config,
             camera_buffer,
             vertices_per_face: 4,
-            perf_stats: PerformanceStats::new(),
+            perf_stats: None,
         }
     }
     /// Reloads the WGSL files and replaces both pipelines on success.
@@ -566,6 +561,15 @@ impl<'a> Gpu<'a> {
         }
     }
 
+    pub fn set_present_mode(&mut self, mode: wgpu::PresentMode) {
+        if self.config.present_mode != mode {
+            self.config.present_mode = mode;
+            if self.config.width > 0 && self.config.height > 0 {
+                self.reconfigure();
+            }
+        }
+    }
+
     pub fn reconfigure(&mut self) {
         self.surface.configure(&self.device, &self.config);
     }
@@ -580,6 +584,12 @@ impl<'a> Gpu<'a> {
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
     }
 
+    pub fn set_print_perf(&mut self, enabled: bool) {
+        if enabled != self.perf_stats.is_some() {
+            self.perf_stats = enabled.then(PerformanceStats::new);
+        }
+    }
+
     pub fn update_mesh(
         &mut self,
         mesh_recv: &mut voxine::MpscReceiver<(voxine::ChunkID, voxine::MeshUpload)>,
@@ -587,7 +597,6 @@ impl<'a> Gpu<'a> {
     ) {
         let now = Instant::now();
         while let Ok((chunk_id, mesh)) = mesh_recv.pop() {
-            let upload_start = Instant::now();
             let mesh_len = mesh.len();
             if let Some((offsets, slot_size, slot_id)) = self.mesh_map.get_mut(&chunk_id) {
                 let updated_slot =
@@ -610,10 +619,9 @@ impl<'a> Gpu<'a> {
                 self.mesh_map
                     .insert(chunk_id, (mesh.offsets, mesh_len, updated_slot));
             }
-            self.perf_stats.mesh_updates += 1;
-            self.perf_stats.uploaded_bytes += mesh_len;
-            self.perf_stats.mesh_update_time.add(upload_start.elapsed());
-            self.perf_stats.maybe_report();
+            if let Some(stats) = &mut self.perf_stats {
+                stats.mesh_updates += 1;
+            }
             if now.elapsed().as_secs_f64() >= allowed_time {
                 return;
             }
@@ -643,10 +651,8 @@ impl<'a> Gpu<'a> {
     }
 
     fn try_draw(&mut self, frustum: voxine::Frustum) -> Result<(), wgpu::SurfaceError> {
-        let draw_start = Instant::now();
-        let acquire_start = Instant::now();
+        let draw_start = self.perf_stats.as_ref().map(|_| Instant::now());
         let output = self.surface.get_current_texture()?;
-        self.perf_stats.acquire_time.add(acquire_start.elapsed());
         let output_view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -658,7 +664,7 @@ impl<'a> Gpu<'a> {
             });
 
         // Erster Render-Pass: Szene auf Render-Target zeichnen
-        let main_pass_start = Instant::now();
+        let main_pass_start = draw_start.map(|_| Instant::now());
         let mut visible_chunks = 0_u64;
         let mut visible_faces = 0_u64;
         {
@@ -732,20 +738,21 @@ impl<'a> Gpu<'a> {
 
                         let face_count = (next_offset - current_offset) >> 2;
                         render_pass.draw(0..self.vertices_per_face, 0..face_count as u32);
-                        visible_chunks += 1;
-                        visible_faces += face_count;
+                        if main_pass_start.is_some() {
+                            visible_chunks += 1;
+                            visible_faces += face_count;
+                        }
                     },
                 );
             }
         }
-        self.perf_stats
-            .main_pass_time
-            .add(main_pass_start.elapsed());
-        self.perf_stats.visible_chunks += visible_chunks;
-        self.perf_stats.visible_faces += visible_faces;
+        if let (Some(stats), Some(start)) = (&mut self.perf_stats, main_pass_start) {
+            stats.main_pass_time.add(start.elapsed());
+            stats.visible_chunks += visible_chunks;
+            stats.visible_faces += visible_faces;
+        }
 
         // Zweiter Render-Pass: Post-Processing mit der ersten Textur als Input
-        let post_process_start = Instant::now();
         {
             let mut post_process_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Render Pass - Post Processing"),
@@ -773,20 +780,15 @@ impl<'a> Gpu<'a> {
             post_process_pass.set_bind_group(2, &self.camera_bind_group, &[]);
             post_process_pass.draw(0..6, 0..1); // Fullscreen-Quad mit 6 Vertices
         }
-        self.perf_stats
-            .post_process_time
-            .add(post_process_start.elapsed());
 
         // Sende die Commands an die GPU
-        let submit_start = Instant::now();
         self.queue.submit(std::iter::once(encoder.finish()));
         output.present(); // Ausgabe auf den Bildschirm
-        self.perf_stats
-            .submit_present_time
-            .add(submit_start.elapsed());
-        self.perf_stats.frames += 1;
-        self.perf_stats.total_draw_time.add(draw_start.elapsed());
-        self.perf_stats.maybe_report();
+        if let (Some(stats), Some(start)) = (&mut self.perf_stats, draw_start) {
+            stats.frames += 1;
+            stats.total_draw_time.add(start.elapsed());
+            stats.maybe_report();
+        }
 
         Ok(())
     }

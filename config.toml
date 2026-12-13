@@ -1,9 +1,11 @@
 full-detail-distance = 400
 full-detail-generation-distance = 400
 task-cancelation-lod-threshold = 2
-render-distance = 2000
+render-distance = 1000
 max-chunks = 100_000
 
+vsync = "on" # "on" or "off"
+print-perf = false
 print-tps = true
 print-tps-per = 5
 target-tps = 60
