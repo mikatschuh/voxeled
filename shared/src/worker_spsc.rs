@@ -25,16 +25,16 @@ impl WorkerSPMC {
         rx
     }
 
-    pub fn try_submit_config(&mut self, config: &WorkerConfig) -> bool {
+    pub fn try_submit_config(&mut self, config: &WorkerConfig) -> Result<(), ()> {
         // Only this producer can consume free slots. Retry the whole broadcast
         // next tick if any worker is behind.
         if self.config_queues.iter().any(|q| q.slots() == 0) {
-            return false;
+            return Err(());
         }
         for queue in &mut self.config_queues {
             queue.push(config.clone()).unwrap();
         }
-        true
+        Ok(())
     }
 
     pub fn try_submit_task(&mut self, chunk: ChunkID, task: Task) -> bool {

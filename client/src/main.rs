@@ -67,7 +67,7 @@ impl EventHandler<'static> for State<'static> {
             controls: PlayerInput {
                 camera: CameraController::new(0., 0., true, &config.camera),
                 movement: Vec3::ZERO,
-                jump_count: 0,
+                jump_seq: 0,
             },
             snapshot: None,
             tick_channel: voxine::tick_thread(
@@ -92,27 +92,27 @@ impl EventHandler<'static> for State<'static> {
                             predicate: Box::new(|x: f64| x * (1. - (-x / 0.3).exp()) < 0.6),
                         },
                         voxine::VoxelTypes::Air,
-                    )* ComposableGenerator::gen_2d(
-                        voxine::Gen2D {
-                            invert: false,
-                            noise: Noise::new((seed ^ 0x19_af_2b_7c_e8_9a_7d_d3) as u32),
-                            octaves: 13,
-                            base_height: -1000.,
-                            scale: DVec3::new(10_000., 15., 10_000.),
-                        },
-                        voxine::VoxelTypes::Stone,
-                    ), /* * ComposableGenerator::gen_3d(
-                           Gen3D {
-                               noise: Noise::new(seed as u32),
-                               octaves: 3,
-                               scale: DVec3::splat(100.),
-                               predicate: Box::new(|x: f64| {
-                                   let value = x.powf(5.);
-                                   value >= 0.5 || value.is_nan()
-                               }),
+                    ), /* * ComposableGenerator::gen_2d(
+                           voxine::Gen2D {
+                               invert: false,
+                               noise: Noise::new((seed ^ 0x19_af_2b_7c_e8_9a_7d_d3) as u32),
+                               octaves: 13,
+                               base_height: -1000.,
+                               scale: DVec3::new(10_000., 15., 10_000.),
                            },
-                           voxine::VoxelTypes::Air,
-                       )*/
+                           voxine::VoxelTypes::Stone,
+                       ) * ComposableGenerator::gen_3d(
+                              Gen3D {
+                                  noise: Noise::new(seed as u32),
+                                  octaves: 3,
+                                  scale: DVec3::splat(100.),
+                                  predicate: Box::new(|x: f64| {
+                                      let value = x.powf(5.);
+                                      value >= 0.5 || value.is_nan()
+                                  }),
+                              },
+                              voxine::VoxelTypes::Air,
+                          ) */
             )
             .unwrap(),
             gpu: pollster::block_on(gpu::Gpu::connect_to(window, &config)),
@@ -191,7 +191,7 @@ impl EventHandler<'static> for State<'static> {
                     Vec3::new(movement.x, 0., movement.y)
                 };
                 if input_map.jump && !camera.free_cam() {
-                    self.controls.jump_count = self.controls.jump_count.wrapping_add(1);
+                    self.controls.jump_seq = self.controls.jump_seq.wrapping_add(1);
                 }
             } else {
                 self.controls.movement = Vec3::ZERO;

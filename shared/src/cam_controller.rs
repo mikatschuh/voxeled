@@ -35,7 +35,7 @@ pub struct PlayerInput {
     pub camera: CameraController,
     pub movement: Vec3,
     // Absolute counter so later render frames cannot overwrite a press.
-    pub jump_count: u64,
+    pub jump_seq: u64,
 }
 
 impl PlayerInput {

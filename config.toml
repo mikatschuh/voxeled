@@ -33,7 +33,7 @@ collider-queue-cap = 100_000
 solid-map-queue-cap = 100_000
 
 [camera]
-drag = 0.2
+drag = 1.0
 voxel-friction = 0.1
 voxel-restitution = 0.04
 jump-impulse = 12
