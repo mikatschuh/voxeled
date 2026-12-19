@@ -1,4 +1,4 @@
-This project is a voxel engine in development.
+This project is a voxel game in it's early development.
 
 
 Licensed under either of

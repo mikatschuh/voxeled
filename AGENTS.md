@@ -1,4 +1,4 @@
-# Voxel engine development
+# Voxel Game Development
 
 The desktop client runs the voxel engine locally. `server/` is a very early, independent prototype. Client, engine, input, and shader work can be developed and validated without running the server. Keep server changes and server-specific checks scoped to tasks that explicitly involve the prototype.
 

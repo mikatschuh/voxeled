@@ -11,7 +11,7 @@ use crate::{
 use voxine::{
     ComposableGenerator, DeltaTime, Frustum, Gen3D, Noise, PlayerSnapshot,
     cam_controller::{CameraController, PlayerInput},
-    config::EngineConfig,
+    config::TickConfig,
 };
 
 mod config;
@@ -33,7 +33,7 @@ struct State<'a> {
 
     gpu: gpu::Gpu<'a>,
 
-    engine_channel: voxine::RenderThreadChannels,
+    tick_channel: voxine::TickHandle,
     controls: PlayerInput,
     snapshot: Option<PlayerSnapshot>,
     config: Config,
@@ -70,8 +70,8 @@ impl EventHandler<'static> for State<'static> {
                 jump_count: 0,
             },
             snapshot: None,
-            engine_channel: voxine::engine_thread(
-                EngineConfig::from(&config),
+            tick_channel: voxine::tick_thread(
+                TickConfig::from(&config),
                 config.starting_pos,
                 ComposableGenerator::dirt(seed >> 31)
                     /* * ComposableGenerator::gen_2d(
@@ -196,8 +196,8 @@ impl EventHandler<'static> for State<'static> {
             } else {
                 self.controls.movement = Vec3::ZERO;
             }
-            self.engine_channel.inputs.push_latest(self.controls);
-            if let Ok(snapshot) = self.engine_channel.trajectories.pop() {
+            self.tick_channel.inputs.push_latest(self.controls);
+            if let Ok(snapshot) = self.tick_channel.trajectories.pop() {
                 self.snapshot = Some(snapshot);
             }
             let now = std::time::Instant::now();
@@ -231,7 +231,7 @@ impl EventHandler<'static> for State<'static> {
         self.gpu.set_print_perf(self.config.print_perf);
         if self.change_mesh {
             self.gpu.update_mesh(
-                &mut self.engine_channel.mesh_updates,
+                &mut self.tick_channel.mesh_updates,
                 self.config.gpu_mesh_upload_time,
             );
         }
@@ -252,7 +252,7 @@ impl EventHandler<'static> for State<'static> {
         window.set_cursor_captured(window.focused() && !self.paused);
         if !window.focused() {
             self.controls.movement = Vec3::ZERO;
-            self.engine_channel.inputs.push_latest(self.controls);
+            self.tick_channel.inputs.push_latest(self.controls);
             self.input_events.clear_input();
         }
     }
@@ -264,7 +264,7 @@ impl EventHandler<'static> for State<'static> {
 
 impl Drop for State<'_> {
     fn drop(&mut self) {
-        self.engine_channel
+        self.tick_channel
             .updates
             .push(voxine::Update::ShutDown)
             .unwrap();

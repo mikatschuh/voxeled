@@ -14,11 +14,11 @@ mod data_structures;
 #[macro_use]
 #[allow(dead_code)]
 mod debug;
-mod engine;
 mod flood_fill;
 mod mesh;
 mod meshing;
 mod random;
+mod tick;
 mod worker;
 mod worker_pool;
 mod worker_spsc;
@@ -41,12 +41,12 @@ pub fn block_axis(n: f32) -> i32 {
 pub type MeshReceiver = MpscReceiver<(ChunkID, MeshUpload)>;
 
 pub use chunk::{Chunk, ChunkID, Lod, VoxelType};
-pub use engine::{PlayerSnapshot, RenderThreadChannels, Update, engine_thread};
 pub use flood_fill::SphereGeneratorAllocations;
 pub use frustum::{Frustum, FrustumAllocations};
 pub use mesh::{Instance, MeshUpload, TextureID};
 pub use mpsc::{Receiver as MpscReceiver, Sender as MpscSender, new as mpsc_channel};
 pub use random::Noise;
+pub use tick::{PlayerSnapshot, TickHandle, Update, tick_thread};
 pub use time::DeltaTime;
 pub use voxel::VoxelTypes;
 pub use world_gen::{

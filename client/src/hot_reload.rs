@@ -142,7 +142,7 @@ impl State<'_> {
             let update = voxine::Update::ConfigUpdate {
                 update: ConfigUpdate::from(&live_config),
             };
-            if self.engine_channel.updates.push(update).is_ok() {
+            if self.tick_channel.updates.push(update).is_ok() {
                 self.config.update(live_config);
                 self.gpu.set_present_mode(self.config.vsync.into());
                 self.pending_config_update = None;

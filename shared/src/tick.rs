@@ -14,7 +14,7 @@ use crate::{
     Chunk, ComposableGenerator, MeshReceiver,
     cam_controller::PlayerInput,
     chunk::ChunkID,
-    config::{ConfigUpdate, EngineConfig, WorkerConfig},
+    config::{ConfigUpdate, TickConfig, WorkerConfig},
     flood_fill::{SphereGeneratorAllocations, chunk_neighbors},
     mesh::MeshUpload,
     meshing::{BitMap2D, BitMap3D},
@@ -50,19 +50,19 @@ impl PlayerSnapshot {
     }
 }
 
-pub struct RenderThreadChannels {
+pub struct TickHandle {
     pub updates: rtrb::Producer<Update>,
     pub inputs: mpsc::Sender<PlayerInput>,
     pub trajectories: mpsc::Receiver<PlayerSnapshot>,
     pub mesh_updates: MeshReceiver,
 }
 
-pub fn engine_thread(
-    mut config: EngineConfig,
+pub fn tick_thread(
+    mut config: TickConfig,
     start: Vec3,
     world_generator: ComposableGenerator,
-) -> Result<RenderThreadChannels, io::Error> {
-    // render thread interface
+) -> Result<TickHandle, io::Error> {
+    // frame thread interface
     let (updates, mut updates_recv) = RingBuffer::new(16);
 
     let (inputs, input_rx) = mpsc::new::<PlayerInput>(1);
@@ -72,7 +72,7 @@ pub fn engine_thread(
         mpsc::new::<(ChunkID, MeshUpload)>(config.mesh_queue_cap);
 
     thread::Builder::new()
-        .name("engine thread".to_owned())
+        .name("tick thread".to_owned())
         .spawn(move || -> Result<(), io::Error> {
             let mut player = TCBody::new(start);
             let worker_pos = Arc::new(RwLock::new(start));
@@ -82,7 +82,7 @@ pub fn engine_thread(
             let worker_count = num_cpus::get()
                 .saturating_sub(2)
                 .min(config.worker_count)
-                .max(1); // minus main + engine thread
+                .max(1); // minus main + tick thread
 
             let mut working_class = WorkerSPMC::new();
 
@@ -100,7 +100,7 @@ pub fn engine_thread(
 
             let threadpool = Threadpool::new(worker_count, |_| worker::Context {
                 config: WorkerConfig::from(&config),
-                config_queue: working_class.add_config_queue(config.engine_worker_config_queue_cap),
+                config_queue: working_class.add_config_queue(config.worker_config_queue_cap),
 
                 task_queues: working_class.add_task_queues(config.task_queue_cap, MAX_LOD),
                 player_pos: worker_pos.clone(),
@@ -311,7 +311,7 @@ pub fn engine_thread(
             Ok(())
         })?;
 
-    Ok(RenderThreadChannels {
+    Ok(TickHandle {
         updates,
         inputs,
         trajectories,

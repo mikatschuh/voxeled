@@ -4,15 +4,15 @@ use crate::block;
 
 use super::collision::EPSILON;
 
-pub const PIXEL_HEIGHT: f32 = 35.;
-pub const PIXEL_PLAYER_WIDTH: f32 = 10.;
+pub const PIXEL_PLAYER_HEIGHT: f32 = 46.;
+pub const PIXEL_PLAYER_WIDTH: f32 = 16.;
 
-pub const HEIGHT: f32 = PIXEL_HEIGHT / 12.;
-pub const PLAYER_WIDTH: f32 = PIXEL_PLAYER_WIDTH / 12.;
+pub const PLAYER_HEIGHT: f32 = PIXEL_PLAYER_HEIGHT / 16.;
+pub const PLAYER_WIDTH: f32 = PIXEL_PLAYER_WIDTH / 16.;
 pub const HEAD_HEIGHT: f32 = PLAYER_WIDTH;
 pub(super) const PLAYER_MIN_EXTENTS: Vec3 = Vec3::new(
     PLAYER_WIDTH / 2.,
-    HEIGHT - HEAD_HEIGHT / 2.,
+    PLAYER_HEIGHT - HEAD_HEIGHT / 2.,
     PLAYER_WIDTH / 2.,
 );
 pub(super) const PLAYER_MAX_EXTENTS: Vec3 =

@@ -61,7 +61,7 @@ impl<T> Drop for Receiver<T> {
 }
 
 impl<T> Sender<T> {
-    /// Only workers wait for capacity. The engine and renderer never block on a queue.
+    /// Only workers wait for capacity. The tick and frame thread never block on a queue.
     pub(crate) fn push_wait(&self, mut value: T) {
         while let Err(pending) = self.inner.queue.push(value) {
             if self.inner.closed.load(Ordering::Relaxed) {

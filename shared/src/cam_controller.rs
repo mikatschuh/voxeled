@@ -69,7 +69,7 @@ impl PlayerInput {
     }
 }
 
-/// View and movement controls. Only the engine owns the simulated body.
+/// View and movement controls. Only the tick thread owns the simulated body.
 #[derive(Debug, Clone, Copy)]
 pub struct CameraController {
     free_cam: bool,

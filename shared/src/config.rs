@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::Lod;
 
-/// This is the configuration for the engine thread
+/// This is the configuration for the tick thread
 #[derive(Deserialize, Serialize)]
-pub struct EngineConfig {
+pub struct TickConfig {
     pub full_detail_distance: f32,
     pub task_cancelation_lod_threshold: Lod,
 
@@ -17,7 +17,7 @@ pub struct EngineConfig {
 
     pub worker_count: usize,
 
-    pub engine_worker_config_queue_cap: usize,
+    pub worker_config_queue_cap: usize,
     pub task_queue_cap: usize,
     pub discarded_tasks_queue_cap: usize,
     pub mesh_queue_cap: usize,
@@ -26,7 +26,7 @@ pub struct EngineConfig {
     pub solid_map_queue_cap: usize,
 }
 
-/// This are the parts of the configuration of the engine thread that can be changed live
+/// This are the parts of the configuration of the tick thread that can be changed live
 #[derive(Deserialize, Serialize)]
 pub struct ConfigUpdate {
     pub full_detail_distance: f32,
@@ -55,8 +55,8 @@ impl From<&ConfigUpdate> for WorkerConfig {
     }
 }
 
-impl From<&EngineConfig> for WorkerConfig {
-    fn from(value: &EngineConfig) -> Self {
+impl From<&TickConfig> for WorkerConfig {
+    fn from(value: &TickConfig) -> Self {
         Self {
             task_cancelation_lod_threshold: value.task_cancelation_lod_threshold,
             full_detail_distance: value.full_detail_distance,
@@ -64,7 +64,7 @@ impl From<&EngineConfig> for WorkerConfig {
     }
 }
 
-impl EngineConfig {
+impl TickConfig {
     pub fn update(&mut self, update: ConfigUpdate) {
         let ConfigUpdate {
             full_detail_distance,

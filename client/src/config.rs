@@ -2,7 +2,7 @@ use std::{fs, path::Path};
 
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use voxine::{cam_controller::CameraConfig, config::EngineConfig};
+use voxine::{cam_controller::CameraConfig, config::TickConfig};
 
 #[derive(Deserialize, Serialize, Clone, Copy, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -48,7 +48,7 @@ pub struct ConfigFile {
     pub worker_count: usize,
 
     pub task_queue_cap: usize,
-    pub engine_worker_config_queue_cap: usize,
+    pub worker_config_queue_cap: usize,
     pub discarded_tasks_queue_cap: usize,
     pub mesh_queue_cap: usize,
     pub chunk_queue_cap: usize,
@@ -80,7 +80,7 @@ pub struct Config {
     pub worker_count: usize,
 
     pub task_queue_cap: usize,
-    pub engine_worker_config_queue_cap: usize,
+    pub worker_config_queue_cap: usize,
     pub discarded_tasks_queue_cap: usize,
     pub mesh_queue_cap: usize,
     pub chunk_queue_cap: usize,
@@ -97,7 +97,7 @@ pub struct BootConfig {
     pub worker_count: usize,
 
     pub task_queue_cap: usize,
-    pub engine_worker_config_queue_cap: usize,
+    pub worker_config_queue_cap: usize,
     pub discarded_tasks_queue_cap: usize,
     pub mesh_queue_cap: usize,
     pub chunk_queue_cap: usize,
@@ -188,7 +188,7 @@ impl ConfigFile {
             worker_count: self.worker_count.min(num_cpus::get()),
 
             task_queue_cap: self.task_queue_cap,
-            engine_worker_config_queue_cap: self.engine_worker_config_queue_cap,
+            worker_config_queue_cap: self.worker_config_queue_cap,
             discarded_tasks_queue_cap: self.discarded_tasks_queue_cap,
             mesh_queue_cap: self.mesh_queue_cap,
             chunk_queue_cap: self.chunk_queue_cap,
@@ -208,7 +208,7 @@ impl From<&Config> for BootConfig {
             worker_count: value.worker_count,
 
             task_queue_cap: value.task_queue_cap,
-            engine_worker_config_queue_cap: value.engine_worker_config_queue_cap,
+            worker_config_queue_cap: value.worker_config_queue_cap,
             discarded_tasks_queue_cap: value.discarded_tasks_queue_cap,
             mesh_queue_cap: value.mesh_queue_cap,
             chunk_queue_cap: value.chunk_queue_cap,
@@ -240,7 +240,7 @@ impl From<&Config> for LiveConfig {
     }
 }
 
-impl From<&Config> for EngineConfig {
+impl From<&Config> for TickConfig {
     fn from(value: &Config) -> Self {
         Self {
             full_detail_distance: value.full_detail_generation_distance / 32.,
@@ -255,7 +255,7 @@ impl From<&Config> for EngineConfig {
             worker_count: value.worker_count,
 
             task_queue_cap: value.task_queue_cap,
-            engine_worker_config_queue_cap: value.engine_worker_config_queue_cap,
+            worker_config_queue_cap: value.worker_config_queue_cap,
             discarded_tasks_queue_cap: value.discarded_tasks_queue_cap,
             mesh_queue_cap: value.mesh_queue_cap,
             chunk_queue_cap: value.chunk_queue_cap,

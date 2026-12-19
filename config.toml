@@ -4,7 +4,7 @@ task-cancelation-lod-threshold = 2
 render-distance = 1000
 max-chunks = 100_000
 
-vsync = "on" # "on" or "off"
+vsync = "on"       # "on" or "off"
 print-perf = false
 print-tps = true
 print-tps-per = 5
@@ -25,7 +25,7 @@ gamepad-scrolling-multiplier = 3.0
 worker-count = 5
 
 task-queue-cap = 100_000
-engine-worker-config-queue-cap = 64
+worker-config-queue-cap = 64
 discarded-tasks-queue-cap = 100_000
 mesh-queue-cap = 100_000
 chunk-queue-cap = 100_000
