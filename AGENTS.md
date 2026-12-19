@@ -9,6 +9,12 @@ The desktop client runs the voxel engine locally. `server/` is a very early, ind
 - `input/` handles keyboard, mouse, and gamepad input.
 - `shader/` contains the WGSL shader sources.
 
+## Architecture
+
+The main line runs between the frame thread and the tick thread. The frame thread runs on a frame loop (technically operating system events) and does rendering and player input 
+and the tick thread runs on a tick loop and ticks the simulation. There are worker threads that tasks are distributed to by the tick thread.
+All workers send meshes to the frame thread using a dedicated SCMP queue.
+
 ## Development and validation
 
 Run `cargo run -p client` from the repository root so the client can find `config.toml`, `keymap.json`, and `shader/`.
