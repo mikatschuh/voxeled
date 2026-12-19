@@ -468,7 +468,8 @@ mod tests {
             (true, 1.0, 3.0, 10.0),
             (true, 1.5, -1.0, 10.0),
         ] {
-            let mut body = TCBody::new(Vec3::new(0.57, feet_y + PLAYER_MIN_EXTENTS.y, 0.5));
+            let start_x = 1.0 - PLAYER_MAX_EXTENTS.x - 0.025;
+            let mut body = TCBody::new(Vec3::new(start_x, feet_y + PLAYER_MIN_EXTENTS.y, 0.5));
             body.add_impulse(Vec3::new(3.0, vertical_speed, 0.0));
             body.step_with_auto_step(
                 1.0 / 30.0,
@@ -488,7 +489,7 @@ mod tests {
 
     impl Voxel for Walls {
         fn solid_at(&self, pos: IVec3) -> bool {
-            pos.x == -1 || pos.x == 1
+            pos.x == -2 || pos.x == 1
         }
     }
 
@@ -569,12 +570,12 @@ mod tests {
 
     #[test]
     fn wall_bounces_preserve_tangential_drag_and_apply_impulse_once() {
-        let mut body = TCBody::new(Vec3::splat(0.5));
-        body.add_impulse(Vec3::new(1.0, 3.3, 1.0));
+        let mut body = TCBody::new(Vec3::new(0.0, 0.5, 0.5));
+        body.add_impulse(Vec3::new(6.0, 3.3, 1.0));
         body.step(0.3, Vec3::Z * 2.0, Vec3::Z * 4.0, &Walls, 1.0, 0.0);
 
         // Two elastic bounces reverse X twice. Y is undamped and Z tends toward 2.
-        let expected = Vec3::new(1.0, 3.3, 2.0 - (-0.6_f32).exp());
+        let expected = Vec3::new(6.0, 3.3, 2.0 - (-0.6_f32).exp());
         assert!(body.velocity.abs_diff_eq(expected, 0.00001));
     }
 
@@ -651,40 +652,40 @@ mod tests {
 
     #[test]
     fn trajectory_reaches_the_wall_at_impact_before_rebounding() {
-        let mut body = TCBody::new(Vec3::splat(0.5));
+        let wall = 1.0 - PLAYER_MAX_EXTENTS.x;
+        let mut body = TCBody::new(Vec3::new(wall - 0.125, 0.5, 0.5));
         body.add_impulse(Vec3::X);
         let path =
             body.step_with_auto_step(0.15, Vec3::ZERO, Vec3::ZERO, &Walls, (1.0, 0.0), false);
-        let wall = 1.0 - PLAYER_MAX_EXTENTS.x;
-        assert!((path.sample((wall - 0.5) / 0.15).x - wall).abs() < 1e-6);
+        assert!((path.sample(0.125 / 0.15).x - wall).abs() < 1e-6);
         assert!(path.sample(1.0).x < wall);
         assert_eq!(path.sample(1.0), body.pos());
     }
 
     #[test]
     fn body_can_bounce_off_two_walls_in_one_tick() {
-        let mut body = TCBody::new(Vec3::splat(0.5));
-        body.add_impulse(Vec3::new(1.0, 0.0, 0.25));
-        let gap = 1.0 - PLAYER_MIN_EXTENTS.x - PLAYER_MAX_EXTENTS.x;
-        let expected_x = 0.5 + 0.3 - 2.0 * gap;
+        let mut body = TCBody::new(Vec3::new(0.0, 0.5, 0.5));
+        body.add_impulse(Vec3::new(6.0, 0.0, 0.25));
+        let gap = 2.0 - PLAYER_MIN_EXTENTS.x - PLAYER_MAX_EXTENTS.x;
+        let expected_x = 6.0 * 0.3 - 2.0 * gap;
         body.step(0.3, Vec3::ZERO, Vec3::ZERO, &Walls, 1.0, 0.0);
         assert!(
             body.pos()
                 .abs_diff_eq(Vec3::new(expected_x, 0.5, 0.575), 0.00001)
         );
-        assert_eq!(body.velocity, Vec3::new(1.0, 0.0, 0.25));
+        assert_eq!(body.velocity, Vec3::new(6.0, 0.0, 0.25));
 
         body.step(0.05, Vec3::ZERO, Vec3::ZERO, &Walls, 1.0, 0.0);
         assert!(
             body.pos()
-                .abs_diff_eq(Vec3::new(expected_x + 0.05, 0.5, 0.5875), 0.00001)
+                .abs_diff_eq(Vec3::new(expected_x + 6.0 * 0.05, 0.5, 0.5875), 0.00001)
         );
     }
 
     #[test]
     fn impact_at_the_end_of_a_tick_updates_velocity() {
         let mut body = TCBody::new(Vec3::splat(0.5));
-        let wall_contact = 1.0 - f64::from(PLAYER_MIN_EXTENTS.x);
+        let wall_contact = 1.0 - f64::from(PLAYER_MAX_EXTENTS.x);
         body.pos.x = wall_contact - 0.125;
         body.add_impulse(Vec3::X);
         body.step(0.125, Vec3::ZERO, Vec3::ZERO, &Walls, 0.5, 0.0);
@@ -695,7 +696,7 @@ mod tests {
 
     #[test]
     fn impact_friction_uses_the_normal_impulse_and_clamps_tangential_speed() {
-        let wall_contact = 1.0 - f64::from(PLAYER_MIN_EXTENTS.x);
+        let wall_contact = 1.0 - f64::from(PLAYER_MAX_EXTENTS.x);
         for (tangent, expected) in [(1.0, 0.4), (0.25, 0.0)] {
             let mut body = TCBody::new(Vec3::splat(0.5));
             body.pos.x = wall_contact - 0.125;
