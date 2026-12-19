@@ -312,7 +312,7 @@ impl<'a> Gpu<'a> {
             sprite_pipeline,
             sprite_vertices: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Player sprite vertices"),
-                size: size_of::<[sprite::Vertex; 4]>() as u64,
+                size: size_of::<[sprite::Vertex; 8]>() as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -811,7 +811,8 @@ impl<'a> Gpu<'a> {
                 render_pass.set_pipeline(&self.sprite_pipeline);
                 render_pass.set_bind_group(0, &self.sprite_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, self.sprite_vertices.slice(..));
-                render_pass.draw(0..4, 0..1);
+                render_pass.draw(0..4, 0..1); // Body
+                render_pass.draw(4..8, 0..1); // Head
             }
         }
         if let (Some(stats), Some(start)) = (&mut self.perf_stats, main_pass_start) {

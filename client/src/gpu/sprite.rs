@@ -4,6 +4,8 @@ use voxine::physics::Aabb;
 pub struct PlayerSprite {
     pub pos: Vec3,
     pub facing: Vec3,
+    pub look: Vec3,
+    pub up: Vec3,
 }
 
 #[repr(C)]
@@ -25,18 +27,30 @@ impl Vertex {
     }
 }
 
+const HEAD_V: f32 = 16.0 / 46.0;
+
 impl PlayerSprite {
-    pub(super) fn vertices(&self) -> [Vertex; 4] {
+    pub(super) fn vertices(&self) -> [Vertex; 8] {
         let bounds = Aabb::player(self.pos);
-        // Right as seen from in front of the player.
-        let half_right = Vec3::Y.cross(self.facing) * ((bounds.max.x - bounds.min.x) * 0.5);
-        let top = Vec3::new(self.pos.x, bounds.max.y, self.pos.z);
-        let bottom = Vec3::new(self.pos.x, bounds.min.y, self.pos.z);
+        let half_width = (bounds.max.x - bounds.min.x) * 0.5;
+        let body_right = Vec3::Y.cross(self.facing) * half_width;
+        let neck = self.pos - Vec3::Y * half_width;
+        let feet = Vec3::new(self.pos.x, bounds.min.y, self.pos.z);
+
+        // Use yaw for the tilt axis so it stays defined even when looking straight up.
+        let head_right = self.up.cross(self.facing) * half_width;
+        let head_up = self.look.cross(head_right);
+        let top = self.pos + head_up;
+        let chin = self.pos - head_up;
         [
-            (top - half_right, [0., 0.]),
-            (bottom - half_right, [0., 1.]),
-            (top + half_right, [1., 0.]),
-            (bottom + half_right, [1., 1.]),
+            (neck - body_right, [0., HEAD_V]),
+            (feet - body_right, [0., 1.]),
+            (neck + body_right, [1., HEAD_V]),
+            (feet + body_right, [1., 1.]),
+            (top - head_right, [0., 0.]),
+            (chin - head_right, [0., HEAD_V]),
+            (top + head_right, [1., 0.]),
+            (chin + head_right, [1., HEAD_V]),
         ]
         .map(|(position, uv)| Vertex {
             position: position.to_array(),
@@ -50,13 +64,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn upright_quad_turns_about_the_fractional_player_position() {
+    fn level_head_meets_body_at_the_texture_split() {
         let pos = Vec3::new(-1.25, 4.125, 3.75);
         let bounds = Aabb::player(pos);
         for facing in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
-            let [tl, bl, tr, br] = PlayerSprite { pos, facing }
-                .vertices()
-                .map(|v| Vec3::from(v.position));
+            let vertices = PlayerSprite {
+                pos,
+                facing,
+                look: facing,
+                up: Vec3::Y,
+            }
+            .vertices();
+            for (neck, chin) in [(0, 5), (2, 7)] {
+                assert_eq!(vertices[neck].position, vertices[chin].position);
+                assert_eq!(vertices[neck].uv, vertices[chin].uv);
+                assert_eq!(vertices[neck].uv[1], 16. / 46.);
+            }
+            let [_, bl, _, br, tl, _, tr, _] = vertices.map(|v| Vec3::from(v.position));
             assert_eq!((tl + tr) * 0.5, Vec3::new(pos.x, bounds.max.y, pos.z));
             assert_eq!((bl + br) * 0.5, Vec3::new(pos.x, bounds.min.y, pos.z));
             assert_eq!(tr - tl, br - bl);
@@ -64,6 +88,34 @@ mod tests {
                 (tr - tl).cross(Vec3::Y),
                 facing * (bounds.max.x - bounds.min.x)
             );
+        }
+    }
+
+    #[test]
+    fn pitch_and_inversion_rotate_only_the_head_about_the_eye_position() {
+        let pos = Vec3::new(1.25, 2., -0.5);
+        let positions = |look, up| {
+            PlayerSprite {
+                pos,
+                facing: Vec3::X,
+                look,
+                up,
+            }
+            .vertices()
+            .map(|v| Vec3::from(v.position))
+        };
+        let level = positions(Vec3::X, Vec3::Y);
+        for (look, up, expected_top) in [
+            (Vec3::Y, Vec3::Y, -Vec3::X),
+            (-Vec3::Y, Vec3::Y, Vec3::X),
+            (Vec3::X, -Vec3::Y, -Vec3::Y),
+        ] {
+            let tilted = positions(look, up);
+            assert_eq!(tilted[..4], level[..4]);
+            let [_, _, _, _, tl, bl, tr, br] = tilted;
+            assert_eq!((tl + br) * 0.5, pos);
+            assert_eq!(tl - bl, expected_top);
+            assert_eq!((tr - tl).cross(tl - bl), look);
         }
     }
 }

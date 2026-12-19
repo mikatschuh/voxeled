@@ -240,6 +240,8 @@ impl EventHandler<'static> for FrameThread<'static> {
         let sprite = self.camera_detatched.then(|| gpu::PlayerSprite {
             pos,
             facing: camera.horizontal_dir(),
+            look: camera.dir(),
+            up: camera.up(),
         });
         self.gpu.draw(frustum, sprite, control_flow);
 
