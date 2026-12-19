@@ -146,7 +146,7 @@ impl KeyboardState {
                             input_map.status = true;
                             return;
                         }
-                        KeyCode::KeyT => {
+                        KeyCode::KeyB => {
                             input_map.toggle_impl = true;
                             return;
                         }

@@ -25,19 +25,19 @@ mod playground;
 
 fn main() {
     env_logger::init(); // this logs error messages
-    make_window::<State>();
+    make_window::<FrameThread>();
 }
 
-struct State<'a> {
+struct FrameThread<'a> {
     delta_time: DeltaTime,
-
     gpu: gpu::Gpu<'a>,
 
-    tick_channel: voxine::TickHandle,
-    controls: PlayerInput,
+    tick_handle: voxine::TickHandle,
+    camera: CameraController,
+    jump_seq: u64,
     snapshot: Option<PlayerSnapshot>,
-    config: Config,
 
+    config: Config,
     hot_reload: HotReload,
     config_hash: blake3::Hash,
     pending_config_update: Option<Config>,
@@ -45,11 +45,11 @@ struct State<'a> {
     input_events: InputEvents,
     frames_drawn: usize,
     change_mesh: bool,
-    toggle_impl: bool,
+    camera_detatched: bool,
     paused: bool,
 }
 
-impl EventHandler<'static> for State<'static> {
+impl EventHandler<'static> for FrameThread<'static> {
     fn new(window: &'static winit::window::Window) -> Self {
         let root = std::env::current_dir().expect("working directory");
         let hot_reload = HotReload::new(&root).expect("start hot reload watcher");
@@ -64,13 +64,10 @@ impl EventHandler<'static> for State<'static> {
         println!("world seed: {:16x}", seed);
 
         Self {
-            controls: PlayerInput {
-                camera: CameraController::new(0., 0., true, &config.camera),
-                movement: Vec3::ZERO,
-                jump_seq: 0,
-            },
+            camera: CameraController::new(0., 0., true, &config.camera),
+            jump_seq: 0,
             snapshot: None,
-            tick_channel: voxine::tick_thread(
+            tick_handle: voxine::tick_thread(
                 TickConfig::from(&config),
                 config.starting_pos,
                 ComposableGenerator::dirt(seed >> 31)
@@ -124,7 +121,7 @@ impl EventHandler<'static> for State<'static> {
             input_events: input_event_filter,
             frames_drawn: 0,
             change_mesh: true,
-            toggle_impl: true,
+            camera_detatched: false,
             paused: false,
             delta_time,
             config,
@@ -153,85 +150,89 @@ impl EventHandler<'static> for State<'static> {
             self.input_events.set_mouse_wheel_active(!self.paused);
             window.set_cursor_captured(window.focused() && !self.paused);
         }
-        let frustum = {
-            let camera = &mut self.controls.camera;
-            let accept_input = !self.paused && window.focused();
 
-            if accept_input {
-                if input_map.free_cam {
-                    camera.toggle_free_cam();
-                }
-                if input_map.remesh {
-                    self.change_mesh = !self.change_mesh;
-                }
-                if input_map.toggle_impl {
-                    self.toggle_impl = !self.toggle_impl;
-                }
+        let camera = &mut self.camera;
+        let accept_input = !self.paused && window.focused();
 
-                let scroll = self
-                    .input_events
-                    .scroll(self.config.gamepad_scrolling_multiplier)
-                    * self.config.camera.acc_change_sensitivity;
-                let turn = self
-                    .input_events
-                    .turn(delta_seconds, self.config.stick_multiplier)
-                    * self.config.camera.sensitivity;
+        let (movement, print_status) = if accept_input {
+            if input_map.free_cam {
+                camera.toggle_free_cam();
+            }
+            if input_map.remesh {
+                self.change_mesh = !self.change_mesh;
+            }
+            if input_map.toggle_impl {
+                self.camera_detatched = !self.camera_detatched;
+            }
 
-                if turn != Vec2::ZERO {
-                    camera.rotate(Vec2::new(turn.x, -turn.y));
-                }
-                if scroll != 0. {
-                    camera.update_speed(scroll, &self.config.camera);
-                }
+            let scroll = self
+                .input_events
+                .scroll(self.config.gamepad_scrolling_multiplier)
+                * self.config.camera.acc_change_sensitivity;
+            let turn = self
+                .input_events
+                .turn(delta_seconds, self.config.stick_multiplier)
+                * self.config.camera.sensitivity;
 
-                self.controls.movement = if camera.free_cam() {
-                    self.input_events.clamped_3d_input()
-                } else {
-                    let movement = self.input_events.clamped_2d_input();
-                    Vec3::new(movement.x, 0., movement.y)
-                };
-                if input_map.jump && !camera.free_cam() {
-                    self.controls.jump_seq = self.controls.jump_seq.wrapping_add(1);
-                }
+            if turn != Vec2::ZERO {
+                camera.rotate(Vec2::new(turn.x, -turn.y));
+            }
+            if scroll != 0. {
+                camera.update_speed(scroll, &self.config.camera);
+            }
+            if input_map.jump && !camera.free_cam() {
+                self.jump_seq = self.jump_seq.wrapping_add(1);
+            }
+
+            let movement = if camera.free_cam() {
+                self.input_events.clamped_3d_input()
             } else {
-                self.controls.movement = Vec3::ZERO;
-            }
-            self.tick_channel.inputs.push_latest(self.controls);
-            if let Ok(snapshot) = self.tick_channel.trajectories.pop() {
-                self.snapshot = Some(snapshot);
-            }
-            let now = std::time::Instant::now();
-            let pos = self
-                .snapshot
-                .as_ref()
-                .map_or(self.config.starting_pos, |s| s.sample(now));
-            let camera = &self.controls.camera;
-            if accept_input && input_map.status {
-                let fps = if delta_seconds > 0.0 {
-                    delta_seconds.recip()
-                } else {
-                    0.0
-                };
-                let speed = self.snapshot.as_ref().map_or(0.0, PlayerSnapshot::speed);
-                println!("FPS: {fps}\tpos: {pos:?}\tvel: {:+12.5} kmh", speed * 3.6);
-            }
+                let movement = self.input_events.clamped_2d_input();
+                Vec3::new(movement.x, 0., movement.y)
+            };
+            (movement, input_map.status)
+        } else {
+            (Vec3::ZERO, false)
+        };
+        self.tick_handle
+            .inputs
+            .push_latest(self.player_input(movement));
+        if let Ok(snapshot) = self.tick_handle.trajectories.pop() {
+            self.snapshot = Some(snapshot);
+        }
+        let now = std::time::Instant::now();
+        let pos = self
+            .snapshot
+            .as_ref()
+            .map_or(self.config.starting_pos, |s| s.sample(now));
+        let camera = &self.camera;
+        if print_status {
+            let fps = if delta_seconds > 0.0 {
+                delta_seconds.recip()
+            } else {
+                0.0
+            };
+            let speed = self.snapshot.as_ref().map_or(0.0, PlayerSnapshot::speed);
+            println!("FPS: {fps}\tpos: {pos:?}\tvel: {:+12.5} kmh", speed * 3.6);
+        }
+        if !self.camera_detatched {
             self.gpu
                 .update_view(View::new(pos, camera.dir(), camera.up()));
-            Frustum {
-                cam_pos: pos / 32.,
-                direction: camera.dir(),
-                fov: self.config.fov,
-                aspect_ratio: window.aspect_ratio,
-                max_chunks: self.config.max_chunks,
-                max_distance: self.config.render_distance / 32.,
-                full_detail_range: self.config.full_detail_distance / 32.,
-            }
+        }
+        let frustum = Frustum {
+            cam_pos: pos / 32.,
+            direction: camera.dir(),
+            fov: self.config.fov,
+            aspect_ratio: window.aspect_ratio,
+            max_chunks: self.config.max_chunks,
+            max_distance: self.config.render_distance / 32.,
+            full_detail_range: self.config.full_detail_distance / 32.,
         };
 
         self.gpu.set_print_perf(self.config.print_perf);
         if self.change_mesh {
             self.gpu.update_mesh(
-                &mut self.tick_channel.mesh_updates,
+                &mut self.tick_handle.mesh_updates,
                 self.config.gpu_mesh_upload_time,
             );
         }
@@ -251,8 +252,10 @@ impl EventHandler<'static> for State<'static> {
             .set_mouse_wheel_active(window.focused() && !self.paused);
         window.set_cursor_captured(window.focused() && !self.paused);
         if !window.focused() {
-            self.controls.movement = Vec3::ZERO;
-            self.tick_channel.inputs.push_latest(self.controls);
+            self.paused = true;
+            self.tick_handle
+                .inputs
+                .push_latest(self.player_input(Vec3::ZERO));
             self.input_events.clear_input();
         }
     }
@@ -262,9 +265,19 @@ impl EventHandler<'static> for State<'static> {
     }
 }
 
-impl Drop for State<'_> {
+impl FrameThread<'static> {
+    fn player_input(&self, movement: Vec3) -> PlayerInput {
+        PlayerInput {
+            camera: self.camera,
+            movement,
+            jump_seq: self.jump_seq,
+        }
+    }
+}
+
+impl Drop for FrameThread<'_> {
     fn drop(&mut self) {
-        self.tick_channel
+        self.tick_handle
             .updates
             .push(voxine::Update::ShutDown)
             .unwrap();
