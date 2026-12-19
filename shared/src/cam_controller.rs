@@ -146,6 +146,11 @@ impl CameraController {
         self.free_cam
     }
 
+    pub fn horizontal_dir(&self) -> Vec3 {
+        let (sin, cos) = self.yaw.sin_cos();
+        Vec3::new(cos, 0., sin)
+    }
+
     pub fn dir(&self) -> Vec3 {
         self.dir
     }

@@ -237,7 +237,11 @@ impl EventHandler<'static> for FrameThread<'static> {
             );
         }
 
-        self.gpu.draw(frustum, control_flow);
+        let sprite = self.camera_detatched.then(|| gpu::PlayerSprite {
+            pos,
+            facing: camera.horizontal_dir(),
+        });
+        self.gpu.draw(frustum, sprite, control_flow);
 
         self.input_events.end_frame();
         self.frames_drawn += 1;

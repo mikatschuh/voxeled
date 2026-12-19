@@ -19,6 +19,8 @@ mod gpu_allocator;
 mod profiling;
 pub mod projection;
 mod shader;
+mod sprite;
+pub use sprite::PlayerSprite;
 mod texture;
 pub mod texture_set;
 pub mod window;
@@ -29,6 +31,9 @@ pub(crate) use shader::ShaderSettings;
 /// Ein Drawer. Der Drawer ist der Zugang zur Graphikkarte. Er ist an ein Fenster genüpft.
 pub struct Gpu<'a> {
     // bind groups:
+    sprite_bind_group: wgpu::BindGroup,
+    sprite_vertices: wgpu::Buffer,
+    sprite_pipeline: wgpu::RenderPipeline,
     diffuse_bind_group: wgpu::BindGroup,
     camera_bind_group: wgpu::BindGroup,
 
@@ -268,7 +273,7 @@ impl<'a> Gpu<'a> {
                 ],
                 push_constant_ranges: &[],
             });
-        let (render_pipeline, post_processing_pipeline) = Self::load_pipelines(
+        let (render_pipeline, sprite_pipeline, post_processing_pipeline) = Self::load_pipelines(
             &device,
             &render_pipeline_layout,
             &post_processing_pipeline_layout,
@@ -280,6 +285,23 @@ impl<'a> Gpu<'a> {
 
         let render_target = Texture::create_rendering_target(&device, &surface_config);
 
+        let texture_group = |texture: Texture| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                layout: &texture_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&texture.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&texture.sampler),
+                    },
+                ],
+                label: Some("scene texture"),
+            })
+        };
+
         Self {
             proj: Projection::new(width, height, config.fov, config.near_plane),
 
@@ -287,35 +309,32 @@ impl<'a> Gpu<'a> {
             vram_cache: GPUSlotAllocator::new(32 * 32 * 4, 100_000),
             frustum_allocs: voxine::FrustumAllocations::default(config.max_chunks),
 
-            diffuse_bind_group: {
-                let texture = Texture::from_images(
-                    &device,
-                    &queue,
-                    &[
-                        image::load_from_memory(texture_set::Texture::CrackedStone.bytes())
-                            .unwrap(),
-                        image::load_from_memory(texture_set::Texture::Stone.bytes()).unwrap(),
-                        image::load_from_memory(texture_set::Texture::Dirt0.bytes()).unwrap(),
-                        image::load_from_memory(texture_set::Texture::Dirt1.bytes()).unwrap(),
-                        image::load_from_memory(texture_set::Texture::Debug.bytes()).unwrap(),
-                    ],
-                    Some("Stone Texture"),
-                );
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    layout: &texture_bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&texture.view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&texture.sampler),
-                        },
-                    ],
-                    label: Some("diffuse_bind_group"),
-                })
-            },
+            sprite_pipeline,
+            sprite_vertices: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Player sprite vertices"),
+                size: size_of::<[sprite::Vertex; 4]>() as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            sprite_bind_group: texture_group(Texture::from_images(
+                &device,
+                &queue,
+                &[image::load_from_memory(include_bytes!("player-sprite.png"))
+                    .expect("decode player sprite")],
+                Some("Player sprite"),
+            )),
+            diffuse_bind_group: texture_group(Texture::from_images(
+                &device,
+                &queue,
+                &[
+                    image::load_from_memory(texture_set::Texture::CrackedStone.bytes()).unwrap(),
+                    image::load_from_memory(texture_set::Texture::Stone.bytes()).unwrap(),
+                    image::load_from_memory(texture_set::Texture::Dirt0.bytes()).unwrap(),
+                    image::load_from_memory(texture_set::Texture::Dirt1.bytes()).unwrap(),
+                    image::load_from_memory(texture_set::Texture::Debug.bytes()).unwrap(),
+                ],
+                Some("Stone Texture"),
+            )),
             camera_bind_group: device.create_bind_group(&wgpu::BindGroupDescriptor {
                 layout: &camera_bind_group_layout,
                 entries: &[wgpu::BindGroupEntry {
@@ -356,12 +375,16 @@ impl<'a> Gpu<'a> {
             perf_stats: None,
         }
     }
-    /// Reloads the WGSL files and replaces both pipelines on success.
+    /// Reloads the WGSL files and replaces all pipelines on success.
     pub(crate) async fn reload_shader(
         &mut self,
         settings: ShaderSettings,
     ) -> Result<(), ShaderReloadError> {
-        (self.render_pipeline, self.post_processing_pipeline) = Self::load_pipelines(
+        (
+            self.render_pipeline,
+            self.sprite_pipeline,
+            self.post_processing_pipeline,
+        ) = Self::load_pipelines(
             &self.device,
             &self.render_pipeline_layout,
             &self.post_processing_pipeline_layout,
@@ -378,7 +401,14 @@ impl<'a> Gpu<'a> {
         post_processing_pipeline_layout: &wgpu::PipelineLayout,
         format: wgpu::TextureFormat,
         settings: ShaderSettings,
-    ) -> Result<(wgpu::RenderPipeline, wgpu::RenderPipeline), ShaderReloadError> {
+    ) -> Result<
+        (
+            wgpu::RenderPipeline,
+            wgpu::RenderPipeline,
+            wgpu::RenderPipeline,
+        ),
+        ShaderReloadError,
+    > {
         let source = shader::make_shader(Path::new("./shader"), settings)?;
 
         device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -411,20 +441,24 @@ impl<'a> Gpu<'a> {
         render_pipeline_layout: &wgpu::PipelineLayout,
         post_processing_pipeline_layout: &wgpu::PipelineLayout,
         format: wgpu::TextureFormat,
-    ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
-        (
+    ) -> (
+        wgpu::RenderPipeline,
+        wgpu::RenderPipeline,
+        wgpu::RenderPipeline,
+    ) {
+        let scene_pipeline = |label, vs, fs, buffer| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Render Pipeline"),
+                label: Some(label),
                 layout: Some(render_pipeline_layout),
                 vertex: wgpu::VertexState {
                     module: shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[voxine::Instance::desc()],
+                    entry_point: Some(vs),
+                    buffers: &[buffer],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(fs),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
                         blend: Some(wgpu::BlendState {
@@ -469,7 +503,21 @@ impl<'a> Gpu<'a> {
                 },
                 multiview: None,
                 cache: None,
-            }),
+            })
+        };
+        (
+            scene_pipeline(
+                "Render Pipeline",
+                "vs_main",
+                "fs_main",
+                voxine::Instance::desc(),
+            ),
+            scene_pipeline(
+                "Player sprite",
+                "sprite_vs",
+                "sprite_fs",
+                sprite::Vertex::layout(),
+            ),
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("Post Processing Pipeline"),
                 layout: Some(post_processing_pipeline_layout),
@@ -631,8 +679,13 @@ impl<'a> Gpu<'a> {
     /// Eine Funktion die den Drawer einen neuen Frame zeichnen lässt.
     /// # Errors
     ///
-    pub fn draw(&mut self, frustum: voxine::Frustum, control_flow: &EventLoopWindowTarget<()>) {
-        match self.try_draw(frustum) {
+    pub fn draw(
+        &mut self,
+        frustum: voxine::Frustum,
+        sprite: Option<PlayerSprite>,
+        control_flow: &EventLoopWindowTarget<()>,
+    ) {
+        match self.try_draw(frustum, sprite) {
             Ok(_) => {}
             // Reconfigure the surface if it's lost or outdated
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => self.reconfigure(),
@@ -650,7 +703,11 @@ impl<'a> Gpu<'a> {
         }
     }
 
-    fn try_draw(&mut self, frustum: voxine::Frustum) -> Result<(), wgpu::SurfaceError> {
+    fn try_draw(
+        &mut self,
+        frustum: voxine::Frustum,
+        sprite: Option<PlayerSprite>,
+    ) -> Result<(), wgpu::SurfaceError> {
         let draw_start = self.perf_stats.as_ref().map(|_| Instant::now());
         let output = self.surface.get_current_texture()?;
         let output_view = output
@@ -744,6 +801,17 @@ impl<'a> Gpu<'a> {
                         }
                     },
                 );
+            }
+            if let Some(sprite) = sprite {
+                self.queue.write_buffer(
+                    &self.sprite_vertices,
+                    0,
+                    bytemuck::cast_slice(&sprite.vertices()),
+                );
+                render_pass.set_pipeline(&self.sprite_pipeline);
+                render_pass.set_bind_group(0, &self.sprite_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, self.sprite_vertices.slice(..));
+                render_pass.draw(0..4, 0..1);
             }
         }
         if let (Some(stats), Some(start)) = (&mut self.perf_stats, main_pass_start) {
