@@ -1,6 +1,6 @@
 use std::{ops::Range, time::Instant};
 
-/// Enthält den Zustand einer Taste.
+/// Tracks the state of a button.
 #[derive(PartialEq, Clone, Copy, Debug)]
 pub enum FrameState {
     NotPressed,
@@ -72,23 +72,23 @@ impl InputState {
         self.timestamp = Instant::now()
     }
 
-    /// Methode die zurück gibt ob eine Taste in diesem Frame gedrückt wurde.
-    /// Die Methode gibt nur wahr zurück wenn die Taste im vorherigen Frame nicht gedrückt wurde.
+    /// Returns whether the button was pressed this frame.
+    /// Returns true only if the button was up in the previous frame.
     pub fn just_pressed(&self) -> bool {
         self.state == FrameState::JustPressed
     }
 
-    /// Methode die zurückgibt ob die Taste gerade gedrückt ist.
+    /// Returns whether the button is currently down.
     pub fn pressed(&self) -> bool {
         self.state.into()
     }
 
-    /// Methode die zurück gibt ob eine Taste in diesem Frame losgelassen wurde.
+    /// Returns whether the button was released this frame.
     pub fn just_released(&self) -> bool {
         self.state == FrameState::JustReleased
     }
 
-    /// Methode die die Zeit in Nanosekunden zurückgibt die die Taste aktuell schon gedrückt wurde.
+    /// Returns how long the button has been held down, in seconds.
     pub fn time_pressed(&self) -> Option<f64> {
         if self.state.into() {
             Some(self.timestamp.elapsed().as_secs_f64())
@@ -105,7 +105,7 @@ impl InputState {
         }
     }
 
-    /// Methode die die Zeit in Nanosekunden zurückgibt die die Taste jetzt schon losgelassen wurde.
+    /// Returns how long the button has been released, in seconds.
     pub fn time_released(&self) -> Option<f64> {
         if !<FrameState as Into<bool>>::into(self.state) {
             Some(self.timestamp.elapsed().as_secs_f64())
@@ -114,7 +114,7 @@ impl InputState {
         }
     }
 
-    /// Methode die überprüft ob sich die Zeit die eine Taste schon gedrückt wurde in einem gegebenen Bereich befindet.
+    /// Checks whether the button has been held down for a duration within the given range.
     pub fn pressed_for(&self, time: Range<f64>) -> bool {
         if <FrameState as Into<bool>>::into(self.state) {
             let time_pressed = self.timestamp.elapsed().as_secs_f64();
@@ -124,8 +124,8 @@ impl InputState {
         }
     }
 
-    /// Methode die überprüft ob sich die Zeit die eine Taste schon nicht mehr gedrückt wurde
-    /// in einem gegebenen Bereich befindet.
+    /// Checks whether the button has been released for a duration
+    /// within the given range.
     pub fn released_for(&self, time: Range<f64>) -> bool {
         if let FrameState::JustReleased | FrameState::Released = self.state {
             let time_released = self.timestamp.elapsed().as_secs_f64();

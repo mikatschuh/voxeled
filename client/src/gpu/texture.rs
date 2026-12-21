@@ -57,7 +57,7 @@ impl Texture {
                 wgpu::Extent3d {
                     width: dimensions.0,
                     height: dimensions.1,
-                    depth_or_array_layers: 1, // 👈 nur 1 Layer pro call
+                    depth_or_array_layers: 1, // 👈 Only one layer per call
                 },
             );
         }
@@ -102,9 +102,9 @@ impl Texture {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: Self::DEPTH_FORMAT, // Richtiges Format!
+            format: Self::DEPTH_FORMAT, // Correct format!
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[], // Keine alternativen Formate
+            view_formats: &[], // No alternative formats
         };
         let texture = device.create_texture(&desc);
 
@@ -141,7 +141,7 @@ impl Texture {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: config.format, // Verwende das gleiche Format wie das Ausgabefenster
+            format: config.format, // Use the same format as the output window
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         };

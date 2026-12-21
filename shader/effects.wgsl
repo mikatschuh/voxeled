@@ -6,7 +6,7 @@ fn apply_effects(pos: vec2<f32>, color: vec3<f32>, depth: f32) -> vec3<f32> {
     let anti_aliased = fxaa(pos, color);
 
     // Create vignette effect (darker at the edges)
-    let screenCenter = vec2<f32>(0.5, 0.5); // Mittelpunkt des Bildschirms für Vignette6a
+    let screenCenter = vec2<f32>(0.5, 0.5); // Screen center for the vignette
     let center_dst = distance(pos, screenCenter);
     let vignette = smoothstep(0.5, 0.2, center_dst - 0.25) * 0.85 + 0.15;
 
@@ -22,7 +22,7 @@ fn image(pos: vec2<f32>) -> vec3<f32> {
 }
 
 fn color(prev: f32) -> vec3<f32> {
-    // Farbverlauf basierend auf Sinuswellen
+    // Color gradient based on sine waves
     let r = 0.5 + 0.5 * cos(6.2831 * prev + 0.0);
     let g = 0.5 + 0.5 * cos(6.2831 * prev + 2.0);
     let b = 0.5 + 0.5 * cos(6.2831 * prev + 4.0);

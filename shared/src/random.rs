@@ -24,15 +24,15 @@ impl Noise {
         let animated_y = y / space_scale;
         let animated_z = z / space_scale;
 
-        // Variante 1: Zeit direkt als vierte Dimension nutzen
+        // Option 1: Use time directly as the fourth dimension
         // let value = self.noise.get([
-        //     animated_x, animated_y, animated_z, t, // Zeit als zusätzliche Dimension
+        //     animated_x, animated_y, animated_z, t, // Time as an additional dimension
         // ]);
 
-        // Oder Variante 2: Bewegte Koordinaten
+        // Option 2: Moving coordinates
         let value = self.noise.get([
-            animated_x, // Koordinaten bewegen sich mit der Zeit
-            animated_y, // verschiedene Faktoren für mehr Variation
+            animated_x, // Coordinates change over time
+            animated_y, // Different factors for more variation
             animated_z,
         ]);
 

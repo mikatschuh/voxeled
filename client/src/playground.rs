@@ -17,7 +17,7 @@ impl Number {
 }
 /*
          |¯¯¯¯¯¯¯¯¯¯|
-Input -> | Funktion | -> Ouput
+Input -> | Function | -> Ouput
          |__________|
 
 word = 10

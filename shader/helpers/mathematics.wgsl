@@ -1,11 +1,11 @@
 fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> { // ai
-    let u = q.xyz;       // Vektoranteil des Quaternions
-    let s = q.w;         // Skalaranteil des Quaternions
-    let v_cross_u = cross(u, v);  // Kreuzprodukt von u und v
-    let term1 = 2.0 * dot(u, v) * u;  // Parallelprojektion auf u
-    let term2 = (s * s - dot(u, u)) * v;  // Skaliertes v
-    let term3 = 2.0 * s * v_cross_u;  // Rotationseffekt
-    return term1 + term2 + term3;     // Ergebnis
+    let u = q.xyz;       // Vector part of the quaternion
+    let s = q.w;         // Scalar part of the quaternion
+    let v_cross_u = cross(u, v);  // Cross product of u and v
+    let term1 = 2.0 * dot(u, v) * u;  // Parallel projection onto u
+    let term2 = (s * s - dot(u, u)) * v;  // Scaled v
+    let term3 = 2.0 * s * v_cross_u;  // Rotation effect
+    return term1 + term2 + term3;     // Result
 }
 fn rotation_matrix(axis: vec3<f32>, angle: f32) -> mat3x3<f32> { // ai
     let normalized_axis = normalize(axis);
@@ -36,11 +36,11 @@ fn rotation_matrix(axis: vec3<f32>, angle: f32) -> mat3x3<f32> { // ai
     );
 }
 fn smooth_min(a: f32, b: f32, k: f32) -> f32 { // ai
-    let h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0); // Interpolationswert basierend auf dem Unterschied und der Schärfe
-    return mix(b, a, h); // Glattes Mischen der beiden Werte
+    let h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0); // Interpolation weight based on the difference and sharpness
+    return mix(b, a, h); // Smoothly blend the two values
 }
 fn reflect(direction: vec3<f32>, normal: vec3<f32>) -> vec3<f32> { // ai
-    // Reflexionsformel
+    // Reflection formula
     return direction - 2.0 * dot(direction, normal) * normal;
 }
 fn reflect_glossy(direction: vec3<f32>, normal: vec3<f32>, spread: f32, seed: f32) -> vec3<f32> { // ai and human

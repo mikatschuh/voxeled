@@ -328,7 +328,7 @@ mod tests {
     fn exp_u16<R: Rng + ?Sized>(rng: &mut R, lambda: f64) -> u16 {
         let max = u16::MAX as f64;
         let u: f64 = rng.r#gen(); // [0,1)
-        // Trunkierte Exp auf [0,1], dann auf [0, u16::MAX] skalieren
+        // Truncate the exponential distribution to [0, 1], then scale to [0, u16::MAX]
         let x01 = -((1.0 - u * (1.0 - (-lambda).exp())).ln()) / lambda;
         (x01 * max).round() as u16
     }

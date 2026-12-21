@@ -8,7 +8,7 @@ pub struct Window<'a> {
     pub(super) window: &'a window::Window,
     focused: bool,
     size: PhysicalSize<u32>,
-    /// Breite / Höhe
+    /// Width / height
     pub aspect_ratio: f32,
 }
 impl<'a> Window<'a> {
@@ -42,18 +42,18 @@ impl<'a> Window<'a> {
         self.window.set_cursor_visible(!captured);
     }
 
-    /// Setzt die Fenstergröße auf einen neuen Wert.
+    /// Sets the window size.
     pub fn resize(&mut self, new_size: PhysicalSize<u32>) {
         self.aspect_ratio = new_size.width as f32 / new_size.height as f32;
         self.size = new_size;
     }
 
-    /// Wrapper für winit::window::Window::id().
+    /// Wraps `winit::window::Window::id()`.
     pub fn id(&self) -> WindowId {
         self.window.id()
     }
 
-    /// Wrapper für winit::window::Window::request_redraw().
+    /// Wraps `winit::window::Window::request_redraw()`.
     pub fn request_redraw(&self) {
         self.window.request_redraw()
     }

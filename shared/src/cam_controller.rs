@@ -101,7 +101,7 @@ impl CameraController {
         controller
     }
 
-    /// Dreht die Kamera um einen Winkel multipliziert mit der Kamera Sensitivität.
+    /// Rotates the camera by the given angle scaled by camera sensitivity.
     pub fn rotate(&mut self, angle: Vec2) {
         let control_sign = self.control_sign();
         self.yaw += angle.x * control_sign;
@@ -111,7 +111,7 @@ impl CameraController {
         self.update_basis();
     }
 
-    /// Bewegt die Kamera in eine Richtung relativ zur Richtung in die die Kamera zeigt.
+    /// Moves the camera relative to its viewing direction.
     fn acceleration(&self, input_vector: Vec3) -> Vec3 {
         let (yaw_sin, yaw_cos) = self.yaw.sin_cos();
         let forward = if self.free_cam {

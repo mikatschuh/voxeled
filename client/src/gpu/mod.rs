@@ -28,7 +28,7 @@ pub mod window;
 pub use shader::ShaderReloadError;
 pub(crate) use shader::ShaderSettings;
 
-/// Ein Drawer. Der Drawer ist der Zugang zur Graphikkarte. Er ist an ein Fenster genüpft.
+/// Provides access to the GPU for a specific window.
 pub struct Gpu<'a> {
     // bind groups:
     sprite_bind_group: wgpu::BindGroup,
@@ -85,7 +85,7 @@ struct ChunkPushConstant {
 }
 
 impl<'a> Gpu<'a> {
-    /// Diese Funktion erstellt einen Drawer der mit dem aktuellen Fenster verbunden ist.
+    /// Creates a drawer for the current window.
     pub async fn connect_to(window: &'a winit::window::Window, config: &Config) -> Gpu<'a> {
         let PhysicalSize { width, height } = window.inner_size();
 
@@ -197,22 +197,22 @@ impl<'a> Gpu<'a> {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Texture Bind Group Layout"),
                 entries: &[
-                    // Binding 0: Die 2D-Textur
+                    // Binding 0: 2D texture
                     wgpu::BindGroupLayoutEntry {
                         binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT, // Im Fragment-Shader nutzbar
+                        visibility: wgpu::ShaderStages::FRAGMENT, // Available in the fragment shader
                         ty: wgpu::BindingType::Texture {
                             sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2, // 2D-Textur
+                            view_dimension: wgpu::TextureViewDimension::D2, // 2D texture
                             multisampled: false,
                         },
                         count: None,
                     },
-                    // Binding 1: Der Sampler
+                    // Binding 1: Sampler
                     wgpu::BindGroupLayoutEntry {
                         binding: 1,
                         visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), // Normaler Sampler
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), // Standard sampler
                         count: None,
                     },
                 ],
@@ -481,7 +481,7 @@ impl<'a> Gpu<'a> {
                     topology: wgpu::PrimitiveTopology::TriangleStrip,
                     strip_index_format: None,
                     front_face: wgpu::FrontFace::Cw,
-                    cull_mode: None, // Some(wgpu::Face::Back), // DEBUG: Culling komplett deaktiviert
+                    cull_mode: None, // Some(wgpu::Face::Back), // DEBUG: Culling disabled entirely
                     // Setting this to anything other than Fill requires Features::NON_FILL_POLYGON_MODE
                     polygon_mode: wgpu::PolygonMode::Fill,
                     // Requires Features::DEPTH_CLIP_CONTROL
@@ -491,7 +491,7 @@ impl<'a> Gpu<'a> {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: texture::Texture::DEPTH_FORMAT,
-                    depth_write_enabled: true, // Wichtig für Transparenz
+                    depth_write_enabled: true, // Important for transparency
                     depth_compare: wgpu::CompareFunction::Greater,
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
@@ -524,7 +524,7 @@ impl<'a> Gpu<'a> {
                 vertex: wgpu::VertexState {
                     module: shader,
                     entry_point: Some("full_screen_quat"),
-                    buffers: &[], // Keine Vertex-Daten, weil wir ein Fullscreen-Quad generieren
+                    buffers: &[], // The generated full-screen quad needs no vertex data
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -532,13 +532,13 @@ impl<'a> Gpu<'a> {
                     entry_point: Some("post_processing"),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: Some(wgpu::BlendState::REPLACE), // Einfaches Overwriting
+                        blend: Some(wgpu::BlendState::REPLACE), // Overwrite existing values
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 }),
                 primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList, // Wir rendern ein Quad aus 2 Dreiecken
+                    topology: wgpu::PrimitiveTopology::TriangleList, // Draw the quad as two triangles
                     strip_index_format: None,
                     front_face: wgpu::FrontFace::Ccw,
                     cull_mode: Some(wgpu::Face::Back),
@@ -546,7 +546,7 @@ impl<'a> Gpu<'a> {
                     unclipped_depth: false,
                     conservative: false,
                 },
-                depth_stencil: None, // Keine Depth-Tests nötig, weil wir nur das Bild verarbeiten
+                depth_stencil: None, // Image processing requires no depth testing
                 multisample: wgpu::MultisampleState {
                     count: 1,
                     mask: !0,
@@ -558,7 +558,7 @@ impl<'a> Gpu<'a> {
         )
     }
 
-    /// Eine Methode welche die Fenstergröße anpasst.
+    /// Resizes the window.
     pub fn resize(&mut self, new_size: winit::dpi::PhysicalSize<u32>) {
         if new_size.width > 0 && new_size.height > 0 {
             let PhysicalSize { width, height } = new_size;
@@ -676,7 +676,7 @@ impl<'a> Gpu<'a> {
         }
     }
 
-    /// Eine Funktion die den Drawer einen neuen Frame zeichnen lässt.
+    /// Draws a new frame.
     /// # Errors
     ///
     pub fn draw(
@@ -720,7 +720,7 @@ impl<'a> Gpu<'a> {
                 label: Some("Render Encoder"),
             });
 
-        // Erster Render-Pass: Szene auf Render-Target zeichnen
+        // First render pass: Draw the scene to the render target
         let main_pass_start = draw_start.map(|_| Instant::now());
         let mut visible_chunks = 0_u64;
         let mut visible_faces = 0_u64;
@@ -728,7 +728,7 @@ impl<'a> Gpu<'a> {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Render Pass - Main Scene"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.render_target_texture.view, // Render auf Textur
+                    view: &self.render_target_texture.view, // Render to a texture
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -821,12 +821,12 @@ impl<'a> Gpu<'a> {
             stats.visible_faces += visible_faces;
         }
 
-        // Zweiter Render-Pass: Post-Processing mit der ersten Textur als Input
+        // Second render pass: Use the first texture as input for post-processing
         {
             let mut post_process_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Render Pass - Post Processing"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &output_view, // Jetzt auf den Bildschirm rendern
+                    view: &output_view, // Render to the screen
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -838,21 +838,21 @@ impl<'a> Gpu<'a> {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None, // Kein Depth-Buffer nötig
+                depth_stencil_attachment: None, // No depth buffer needed
                 occlusion_query_set: None,
                 timestamp_writes: None,
             });
 
             post_process_pass.set_pipeline(&self.post_processing_pipeline);
-            post_process_pass.set_bind_group(0, &self.render_target_bind_group, &[]); // Die Szene als Textur-Input
+            post_process_pass.set_bind_group(0, &self.render_target_bind_group, &[]); // Use the scene as the input texture
             post_process_pass.set_bind_group(1, &self.depth_texture_bind_group, &[]);
             post_process_pass.set_bind_group(2, &self.camera_bind_group, &[]);
-            post_process_pass.draw(0..6, 0..1); // Fullscreen-Quad mit 6 Vertices
+            post_process_pass.draw(0..6, 0..1); // Full-screen quad with six vertices
         }
 
-        // Sende die Commands an die GPU
+        // Submit commands to the GPU
         self.queue.submit(std::iter::once(encoder.finish()));
-        output.present(); // Ausgabe auf den Bildschirm
+        output.present(); // Present the frame on screen
         if let (Some(stats), Some(start)) = (&mut self.perf_stats, draw_start) {
             stats.frames += 1;
             stats.total_draw_time.add(start.elapsed());
