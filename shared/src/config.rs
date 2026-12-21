@@ -13,7 +13,7 @@ pub struct TickConfig {
 
     pub print_tps_per: Option<f64>,
     pub target_tps: f64,
-    pub camera: crate::cam_controller::CameraConfig,
+    pub camera: crate::camera::CameraConfig,
 
     pub worker_count: usize,
 
@@ -37,7 +37,7 @@ pub struct ConfigUpdate {
 
     pub print_tps_per: Option<f64>,
     pub target_tps: f64,
-    pub camera: crate::cam_controller::CameraConfig,
+    pub camera: crate::camera::CameraConfig,
 }
 
 #[derive(Debug, Clone, PartialEq)]

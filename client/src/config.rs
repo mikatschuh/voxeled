@@ -2,7 +2,7 @@ use std::{fs, path::Path};
 
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use voxine::{cam_controller::CameraConfig, config::TickConfig};
+use voxine::{camera::CameraConfig, config::TickConfig};
 
 #[derive(Deserialize, Serialize, Clone, Copy, Debug)]
 #[serde(rename_all = "lowercase")]

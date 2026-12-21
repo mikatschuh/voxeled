@@ -12,7 +12,7 @@ use tokio::io;
 
 use crate::{
     Chunk, ComposableGenerator, MeshReceiver,
-    cam_controller::PlayerInput,
+    camera::PlayerInput,
     chunk::ChunkID,
     config::{ConfigUpdate, TickConfig, WorkerConfig},
     flood_fill::{SphereGeneratorAllocations, chunk_neighbors},

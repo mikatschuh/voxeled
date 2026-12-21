@@ -1,6 +1,6 @@
 use glam::{IVec3, Vec3};
 
-pub mod cam_controller;
+pub mod camera;
 pub mod config;
 pub mod error;
 pub mod frustum;

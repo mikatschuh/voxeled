@@ -10,7 +10,7 @@ use crate::{
 };
 use voxine::{
     ComposableGenerator, DeltaTime, Frustum, Gen3D, Noise, PlayerSnapshot,
-    cam_controller::{CameraController, PlayerInput},
+    camera::{CameraController, PlayerInput},
     config::TickConfig,
 };
 
@@ -168,7 +168,7 @@ impl EventHandler<'static> for FrameThread<'static> {
             let scroll = self
                 .input_events
                 .scroll(self.config.gamepad_scrolling_multiplier)
-                * self.config.camera.acc_change_sensitivity;
+                * self.config.camera.input_acc_change_sensitivity;
             let turn = self
                 .input_events
                 .turn(delta_seconds, self.config.stick_multiplier)
@@ -178,7 +178,13 @@ impl EventHandler<'static> for FrameThread<'static> {
                 camera.rotate(Vec2::new(turn.x, -turn.y));
             }
             if scroll != 0. {
-                camera.update_speed(scroll, &self.config.camera);
+                camera.update_input_acc(
+                    scroll,
+                    self.config.camera.default_input_acc
+                        / self.config.camera.max_input_acc_multiple,
+                    self.config.camera.default_input_acc
+                        * self.config.camera.max_input_acc_multiple,
+                );
             }
             if input_map.jump && !camera.free_cam() {
                 self.jump_seq = self.jump_seq.wrapping_add(1);

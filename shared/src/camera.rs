@@ -23,9 +23,9 @@ pub struct CameraConfig {
     pub voxel_restitution: f32,
     pub jump_impulse: f32,
     pub gravity: f32,
-    pub standart_speed: f32,
-    pub max_speed: f32,
-    pub acc_change_sensitivity: f32,
+    pub default_input_acc: f32,
+    pub max_input_acc_multiple: f32,
+    pub input_acc_change_sensitivity: f32,
     pub falling_multiplier: f32,
     pub sensitivity: f32,
 }
@@ -34,7 +34,7 @@ pub struct CameraConfig {
 pub struct PlayerInput {
     pub camera: CameraController,
     pub movement: Vec3,
-    // Absolute counter so later render frames cannot overwrite a press.
+    /// Absolute counter so later render frames cannot overwrite a press.
     pub jump_seq: u64,
 }
 
@@ -73,7 +73,7 @@ impl PlayerInput {
 #[derive(Debug, Clone, Copy)]
 pub struct CameraController {
     free_cam: bool,
-    speed: f32, // camera speed
+    input_acc: f32, // camera speed
 
     yaw: f32, // source of truth
     pitch: f32,
@@ -87,7 +87,7 @@ impl CameraController {
     pub fn new(yaw: f32, pitch: f32, free_cam: bool, config: &CameraConfig) -> Self {
         let mut controller = Self {
             free_cam,
-            speed: config.standart_speed,
+            input_acc: config.default_input_acc,
 
             yaw,
             pitch,
@@ -124,18 +124,15 @@ impl CameraController {
         if self.free_cam {
             direction += self.up * input_vector.y;
         }
-        direction * (self.speed * 0.5)
+        direction * self.input_acc
     }
 
-    pub fn update_speed(&mut self, change: f32, config: &CameraConfig) {
-        self.speed *= (change).exp();
+    pub fn update_input_acc(&mut self, change: f32, min: f32, max: f32) {
+        self.input_acc *= (change).exp();
 
-        self.speed = self.speed.clamp(
-            config.standart_speed / config.max_speed,
-            config.standart_speed * config.max_speed,
-        );
+        self.input_acc = self.input_acc.clamp(min, max);
 
-        log::info!("new speed: {}", self.speed);
+        log::info!("new speed: {}", self.input_acc);
     }
 
     pub fn toggle_free_cam(&mut self) {

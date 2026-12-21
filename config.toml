@@ -22,7 +22,7 @@ gpu-mesh-upload-time = 1
 stick-multiplier = [1200.0, 1200.0]
 gamepad-scrolling-multiplier = 3.0
 
-worker-count = 5
+worker-count = 10
 
 task-queue-cap = 100_000
 worker-config-queue-cap = 64
@@ -38,8 +38,8 @@ voxel-friction = 0.1
 voxel-restitution = 0.04
 jump-impulse = 12
 gravity = 29.43
-standart-speed = 50
-max-speed = 1000
-acc-change-sensitivity = 0.25
+default-input-acc = 25
+max-input-acc-multiple = 1000
+input-acc-change-sensitivity = 0.25
 falling-multiplier = 0.8
 sensitivity = 0.0025

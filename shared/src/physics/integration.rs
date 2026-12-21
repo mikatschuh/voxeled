@@ -163,7 +163,6 @@ fn velocity_after(
 pub struct TCBody {
     pos: DVec3,
     velocity: Vec3,
-    pending_impulse: Vec3,
 }
 
 impl TCBody {
@@ -171,13 +170,12 @@ impl TCBody {
         Self {
             pos: pos.as_dvec3(),
             velocity: Vec3::ZERO,
-            pending_impulse: Vec3::ZERO,
         }
     }
 
     /// Queues a velocity change in world units per second for the next step.
     pub fn add_impulse(&mut self, delta_velocity: Vec3) {
-        self.pending_impulse += delta_velocity;
+        self.velocity += delta_velocity;
     }
 
     /// Advances the body using one Coulomb coefficient for sticking and sliding.
@@ -211,7 +209,6 @@ impl TCBody {
         auto_step: bool,
     ) -> Trajectory {
         let mut path = Trajectory::stationary(self.pos);
-        self.velocity += std::mem::take(&mut self.pending_impulse);
         let mut support = Vec3::ZERO;
         let mut remaining = time;
         for _ in 0..MAX_CONTACTS_PER_STEP {
@@ -311,44 +308,6 @@ impl TCBody {
 
     pub fn pos(&self) -> Vec3 {
         self.pos.as_vec3()
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Body {
-    prev_pos: Vec3,
-    pos: Vec3,
-
-    pending_impuls: Vec3,
-}
-
-impl Body {
-    pub fn new(pos: Vec3) -> Self {
-        Self {
-            prev_pos: pos,
-            pos,
-            pending_impuls: Vec3::ZERO,
-        }
-    }
-
-    pub fn add_impuls(&mut self, acc: Vec3) {
-        self.pending_impuls += acc
-    }
-
-    pub fn step_time(&mut self, damping_coef: f32) {
-        let vel = self.pos - self.prev_pos;
-
-        self.prev_pos = self.pos;
-        self.pos += (vel + self.pending_impuls) * (-damping_coef).exp();
-        self.pending_impuls = Vec3::ZERO;
-    }
-
-    pub fn constrain(&mut self, mut constrain: impl FnMut(Vec3, Vec3) -> Vec3) {
-        self.pos = constrain(self.prev_pos, self.pos)
-    }
-
-    pub fn pos(&self) -> Vec3 {
-        self.pos
     }
 }
 
