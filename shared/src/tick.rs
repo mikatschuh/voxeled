@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    iter::once,
     sync::Arc,
     thread,
     time::{Duration, Instant},
@@ -32,6 +33,9 @@ pub enum Update {
     ShutDown,
 }
 
+pub const LOCAL_PLAYER_ID: usize = 0;
+
+/// Complete set of live entities, with the local player first.
 pub struct RenderSnapshot {
     pub published: Instant,
     pub interval: Duration,
@@ -40,6 +44,9 @@ pub struct RenderSnapshot {
 pub struct EntityUpdate {
     pub id: usize,
     pub path: Trajectory,
+    pub facing: Vec3,
+    pub look: Vec3,
+    pub up: Vec3,
 }
 
 impl Trajectory {
@@ -72,6 +79,26 @@ pub struct PlayerEntity {
     pub body: Body,
 }
 
+#[derive(Default)]
+struct OtherEntities {
+    last_id: usize,
+    live: HashMap<usize, PlayerEntity>,
+}
+
+// Gameplay currently starts with only the local player.
+#[allow(dead_code)]
+impl OtherEntities {
+    fn spawn(&mut self, entity: PlayerEntity) -> usize {
+        self.last_id = self.last_id.checked_add(1).expect("entity IDs exhausted");
+        self.live.insert(self.last_id, entity);
+        self.last_id
+    }
+
+    fn despawn(&mut self, id: usize) -> Option<PlayerEntity> {
+        self.live.remove(&id)
+    }
+}
+
 pub struct TickThread {
     frame_handle: FrameHandle,
     config: TickConfig,
@@ -98,7 +125,7 @@ pub struct TickThread {
     worker_pos: Arc<RwLock<Vec3>>,
 
     player: PlayerEntity,
-    entities: Vec<PlayerEntity>,
+    entities: OtherEntities,
 
     tick_count: usize,
     last_tps_print: usize,
@@ -151,7 +178,7 @@ impl TickThread {
             submitted_chunks: HashSet::with_capacity(10_000),
             collider: HashMap::<ChunkID, BitMap3D>::with_capacity(10_000),
             player,
-            entities: vec![],
+            entities: OtherEntities::default(),
             solid_map: [
                 HashMap::with_capacity(10_000),
                 HashMap::with_capacity(10_000),
@@ -220,24 +247,31 @@ impl TickThread {
         });
 
         let last_player_pos = (self.player.body.pos() / 32.).round();
-        let entities = self
-            .entities
-            .iter_mut()
-            .map(|e| (e, false))
-            .chain([(&mut self.player, jump)])
-            .map(|(entity, jump)| {
-                entity.body.tick(
+        let entities = once((LOCAL_PLAYER_ID, &mut self.player, jump))
+            .chain(
+                self.entities
+                    .live
+                    .iter_mut()
+                    .map(|(&id, entity)| (id, entity, false)),
+            )
+            .map(|(id, entity, jump)| {
+                let camera = &entity.inputs.camera;
+                let path = entity.body.tick(
                     interval.as_secs_f32(),
-                    &entity.inputs.camera,
+                    camera,
                     entity.inputs.input_vector,
                     jump,
                     &self.collider,
                     &self.config.camera,
-                )
+                );
+                EntityUpdate {
+                    id,
+                    path,
+                    facing: camera.horizontal_dir(),
+                    look: camera.dir(),
+                    up: camera.up(),
+                }
             })
-            .rev()
-            .enumerate()
-            .map(|(id, path)| EntityUpdate { id, path })
             .collect();
 
         *self.worker_pos.write() = self.player.body.pos();
@@ -281,7 +315,7 @@ impl TickThread {
         }
 
         let new_player_pos = (self.player.body.pos() / 32.).round();
-        if new_player_pos != last_player_pos {
+        if self.tick_count == 0 || new_player_pos != last_player_pos {
             self.generation.restart(new_player_pos);
             self.chunks_left = self.config.max_chunks;
             self.retry_chunk = None;
@@ -410,6 +444,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn despawning_preserves_other_ids() {
+        use crate::camera::{CameraConfig, CameraController};
+        let config = CameraConfig {
+            drag: 1.,
+            voxel_friction: 0.,
+            voxel_restitution: 0.,
+            jump_impulse: 12.,
+            gravity: 30.,
+            default_input_acc: 25.,
+            max_input_acc_multiple: 1.,
+            input_acc_change_sensitivity: 1.,
+            air_control: 1.,
+            sensitivity: 1.,
+        };
+        let entity = |pos| PlayerEntity {
+            inputs: PlayerInput {
+                camera: CameraController::new(0., 0., false, &config),
+                input_vector: Vec3::ZERO,
+                jump_seq: 0,
+            },
+            body: Body::at(pos),
+        };
+        let mut entities = OtherEntities::default();
+        let first = entities.spawn(entity(Vec3::X));
+        let middle = entities.spawn(entity(Vec3::Y));
+        let last = entities.spawn(entity(Vec3::Z));
+        assert_ne!(first, LOCAL_PLAYER_ID);
+        assert_eq!(entities.despawn(middle).unwrap().body.pos(), Vec3::Y);
+        let new = entities.spawn(entity(Vec3::ZERO));
+        assert_ne!(new, middle);
+        assert_eq!(entities.live[&first].body.pos(), Vec3::X);
+        assert_eq!(entities.live[&last].body.pos(), Vec3::Z);
+        assert!(!entities.live.contains_key(&middle));
+    }
+
+    #[test]
     fn playback_uses_the_completed_tick_and_holds_during_an_overrun() {
         let interval = tick_interval(60.0);
         let mut player = Body::at(Vec3::ZERO);
@@ -426,17 +496,28 @@ mod tests {
                 (0.0, 0.0),
                 false,
             );
-            tx.push_latest(Snapshot {
-                path,
+            tx.push_latest(RenderSnapshot {
+                entities: vec![EntityUpdate {
+                    id: LOCAL_PLAYER_ID,
+                    path,
+                    facing: Vec3::X,
+                    look: Vec3::X,
+                    up: Vec3::Y,
+                }],
                 published,
                 interval,
             });
         }
         let latest = rx.pop().unwrap();
         assert!(rx.pop().is_err());
-        assert!((latest.sample(published).x - 1.0).abs() < 1e-5);
-        assert!((latest.sample(published + interval / 2).x - 1.5).abs() < 1e-5);
-        assert_eq!(latest.sample(published + interval * 5), player.pos());
+        let sample = |at| {
+            latest.entities[0]
+                .path
+                .sample_at(at, latest.published, latest.interval)
+        };
+        assert!((sample(published).x - 1.0).abs() < 1e-5);
+        assert!((sample(published + interval / 2).x - 1.5).abs() < 1e-5);
+        assert_eq!(sample(published + interval * 5), player.pos());
     }
 
     #[test]

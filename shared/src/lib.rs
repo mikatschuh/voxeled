@@ -41,7 +41,9 @@ pub use flood_fill::SphereGeneratorAllocations;
 pub use mesh::{Instance, MeshUpload, TextureID};
 pub use mpsc::{Receiver as MpscReceiver, Sender as MpscSender, new as mpsc_channel};
 pub use random::Noise;
-pub use tick::{EntityUpdate, PlayerEntity, RenderSnapshot, TickHandle, Update, tick_thread};
+pub use tick::{
+    EntityUpdate, LOCAL_PLAYER_ID, PlayerEntity, RenderSnapshot, TickHandle, Update, tick_thread,
+};
 pub use time::DeltaTime;
 pub use voxel::VoxelTypes;
 pub use world_gen::{

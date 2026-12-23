@@ -2,7 +2,10 @@ use std::{collections::HashMap, f32::consts::FRAC_PI_3};
 
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use glam::Vec3;
-use voxine::{ChunkID, Frustum, FrustumAllocations, MeshUpload};
+use voxine::{
+    ChunkID, MeshUpload,
+    frustum::{Frustum, FrustumAllocations},
+};
 
 fn benchmark_flood_fill(c: &mut Criterion) {
     let max_chunks = 5000;

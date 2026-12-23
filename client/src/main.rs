@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::time::Instant;
 
 use glam::{DVec3, Vec2, Vec3};
 use input::InputEvents;
@@ -12,12 +9,14 @@ use crate::{
     event_loop::{EventHandler, make_window},
     gpu::{PlayerSprite, projection::View, window::Window},
     hot_reload::HotReload,
+    sprite::sample_sprites,
 };
 use voxine::{
-    ComposableGenerator, DeltaTime, EntityUpdate, Gen3D, Noise, PlayerEntity,
+    ComposableGenerator, DeltaTime, Gen3D, Noise, PlayerEntity, RenderSnapshot,
     camera::{CameraController, PlayerInput},
     config::TickConfig,
-    physics::{Body, Trajectory},
+    frustum::Frustum,
+    physics::Body,
 };
 
 mod config;
@@ -26,8 +25,7 @@ mod error;
 mod event_loop;
 mod gpu;
 mod hot_reload;
-#[allow(unused)]
-mod playground;
+mod sprite;
 
 fn main() {
     env_logger::init(); // this logs error messages
@@ -41,9 +39,7 @@ struct FrameThread<'a> {
     tick_handle: voxine::TickHandle,
     camera: CameraController,
     jump_seq: u64,
-    /// Entity IDs to indexes into the sprites
-    entity_ids: HashMap<usize, usize>,
-    snapshot: Option<Snapshot>,
+    snapshot: Option<RenderSnapshot>,
     sprites: Vec<PlayerSprite>,
 
     config: Config,
@@ -56,12 +52,6 @@ struct FrameThread<'a> {
     change_mesh: bool,
     camera_detatched: bool,
     paused: bool,
-}
-
-struct Snapshot {
-    published: Instant,
-    interval: Duration,
-    paths: Vec<Trajectory>,
 }
 
 impl EventHandler<'static> for FrameThread<'static> {
@@ -78,20 +68,14 @@ impl EventHandler<'static> for FrameThread<'static> {
         let seed: u64 = 0x21b9_cabc_bf21_272e; // 0x6bfb_9999_77f4_cd52;
         println!("world seed: {:16x}", seed);
 
-        let pos = Vec3::ZERO;
+        let pos = config.starting_pos;
         let camera = CameraController::new(0., 0., true, &config.camera);
         let jump_seq = 0;
         Self {
             camera,
             jump_seq,
-            entity_ids: HashMap::from([(0, 0)]),
             snapshot: None,
-            sprites: vec![gpu::PlayerSprite {
-                pos,
-                facing: camera.horizontal_dir(),
-                look: camera.dir(),
-                up: camera.up(),
-            }],
+            sprites: Vec::new(),
 
             tick_handle: voxine::tick_thread(
                 TickConfig::from(&config),
@@ -237,29 +221,20 @@ impl EventHandler<'static> for FrameThread<'static> {
             .input_tx
             .push_latest(self.player_input(movement));
         if let Ok(latest) = self.tick_handle.render_snapshot_rx.pop() {
-            let mut snapshot = Snapshot {
-                published: latest.published,
-                interval: latest.interval,
-                paths: vec![],
-            };
-            for (i, EntityUpdate { id, path }) in latest.entities.into_iter().enumerate() {
-                if let Some(index) = self.entity_ids.get_mut(&id) {
-                    snapshot.paths.push(path);
-                    *index = i;
-                } else {
-                    todo!();
-                }
-            }
             self.snapshot = Some(latest);
         }
-        for entity in self.snapshot {}
-
-        let now = std::time::Instant::now();
+        let camera = &self.camera;
         let pos = self
             .snapshot
             .as_ref()
-            .map_or(self.config.starting_pos, |s| s.sample(now));
-        let camera = &self.camera;
+            .map_or(self.config.starting_pos, |snapshot| {
+                sample_sprites(
+                    snapshot,
+                    Instant::now(),
+                    &mut self.sprites,
+                    self.camera_detatched.then_some(camera),
+                )
+            });
         if print_status {
             let fps = if delta_seconds <= 0.0 {
                 0.0
@@ -267,9 +242,7 @@ impl EventHandler<'static> for FrameThread<'static> {
                 delta_seconds.recip()
             };
             let speed = self.snapshot.as_ref().map_or(0.0, |snapshot| {
-                snapshot
-                    .paths
-                    .avg_velocity(snapshot.paths, &snapshot.interval)
+                snapshot.entities[0].path.avg_velocity(&snapshot.interval)
             });
             println!("FPS: {fps}\tpos: {pos:?}\tvel: {:+12.5} kmh", speed * 3.6);
         }
@@ -294,13 +267,7 @@ impl EventHandler<'static> for FrameThread<'static> {
             );
         }
 
-        let sprite = self.camera_detatched.then(|| gpu::PlayerSprite {
-            pos,
-            facing: camera.horizontal_dir(),
-            look: camera.dir(),
-            up: camera.up(),
-        });
-        self.gpu.draw(frustum, sprite.as_slice(), control_flow);
+        self.gpu.draw(frustum, &self.sprites, control_flow);
 
         self.input_events.end_frame();
         self.frames_drawn += 1;

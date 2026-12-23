@@ -587,11 +587,18 @@ mod tests {
         let start = Vec3::Y * (1.0 + PLAYER_MIN_EXTENTS.y);
         let mut body = Body::at(start);
         let dt = 0.05;
-        input.tick(&mut body, dt, false, &Floor, &config);
+        body.tick(
+            dt,
+            &input.camera,
+            input.input_vector,
+            false,
+            &Floor,
+            &config,
+        );
         assert_eq!(body.pos(), start);
         assert_eq!(body.velocity, Vec3::ZERO);
 
-        input.tick(&mut body, dt, true, &Floor, &config);
+        body.tick(dt, &input.camera, input.input_vector, true, &Floor, &config);
         let expected = (config.jump_impulse + config.gravity) * (-dt).exp() - config.gravity;
         assert!((body.velocity.y - expected).abs() < 0.00001);
     }
