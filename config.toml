@@ -38,8 +38,10 @@ voxel-friction = 0.1
 voxel-restitution = 0.04
 jump-impulse = 12
 gravity = 29.43
+
 default-input-acc = 25
 max-input-acc-multiple = 1000
 input-acc-change-sensitivity = 0.25
-falling-multiplier = 0.8
+
+air-control = 0.2
 sensitivity = 0.0025

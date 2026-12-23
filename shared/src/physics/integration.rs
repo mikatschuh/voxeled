@@ -135,28 +135,46 @@ fn apply_friction(velocity: &mut Vec3, axis: usize, speed_limit: f32) {
     }
 }
 
-fn velocity_after(
-    mut velocity: Vec3,
+fn integrate(
+    velocity: Vec3,
     acceleration: Vec3,
     drag: Vec3,
     support: Vec3,
     friction: f32,
     time: f32,
-) -> Vec3 {
-    // Solve dv/dt = a - k*v over this interval before applying contact friction.
-    for (axis, k) in drag.to_array().into_iter().enumerate() {
-        if k == 0.0 {
-            velocity[axis] += acceleration[axis] * time;
+) -> (Vec3, Vec3) {
+    let mut displacement = Vec3::ZERO;
+    let mut end_velocity = Vec3::ZERO;
+    for axis in 0..3 {
+        // Integrate dv/dt = a - k*v. Expand near zero to avoid cancellation.
+        let x = drag[axis] * time;
+        let (decay, first, second) = if x.abs() < 0.01 {
+            let first = 1.0 - x * (0.5 - x / 6.0);
+            let second = 0.5 - x * (1.0 / 6.0 - x / 24.0);
+            (1.0 - x * first, first, second)
         } else {
-            let exponent = -k * time;
-            velocity[axis] =
-                velocity[axis] * exponent.exp() + acceleration[axis] * (-exponent.exp_m1() / k);
-        }
+            let change = (-x).exp_m1();
+            let first = -change / x;
+            (1.0 + change, first, (1.0 - first) / x)
+        };
+        let v = velocity[axis];
+        let dv = acceleration[axis] * time;
+        end_velocity[axis] = v * decay + dv * first;
+        displacement[axis] = time * (v * first + dv * second);
     }
+
+    // Approximate only the friction contribution with a trapezoid.
+    let free_velocity = end_velocity;
     for (axis, load) in support.to_array().into_iter().enumerate() {
-        apply_friction(&mut velocity, axis, friction * load * time);
+        apply_friction(&mut end_velocity, axis, friction * load * time);
     }
-    velocity
+    if end_velocity != free_velocity {
+        displacement += (end_velocity - free_velocity) * (0.5 * time);
+        // Static friction prevents any travel along axes held at rest.
+        let sticking = velocity.cmpeq(Vec3::ZERO) & end_velocity.cmpeq(Vec3::ZERO);
+        displacement = Vec3::select(sticking, Vec3::ZERO, displacement);
+    }
+    (displacement, end_velocity)
 }
 
 #[derive(Debug, Clone)]
@@ -173,7 +191,8 @@ impl TCBody {
         }
     }
 
-    /// Queues a velocity change in world units per second for the next step.
+    /// Immediately changes velocity in world units per second.
+    #[inline]
     pub fn add_impulse(&mut self, delta_velocity: Vec3) {
         self.velocity += delta_velocity;
     }
@@ -217,7 +236,7 @@ impl TCBody {
             }
 
             // Sweep one straight chord for the remaining time under acceleration.
-            let end_velocity = velocity_after(
+            let (displacement, end_velocity) = integrate(
                 self.velocity,
                 acceleration,
                 drag,
@@ -225,7 +244,6 @@ impl TCBody {
                 friction,
                 remaining,
             );
-            let displacement = (self.velocity + end_velocity) * (0.5 * remaining);
             let Some(hit) = Aabb::player_at(self.pos).first_hit(voxel, displacement) else {
                 self.pos += displacement.as_dvec3();
                 self.velocity = end_velocity;
@@ -236,7 +254,7 @@ impl TCBody {
             let elapsed = remaining * hit.fraction;
             self.pos += displacement.as_dvec3() * f64::from(hit.fraction);
             snap_to_contact(&mut self.pos, &hit);
-            self.velocity = velocity_after(
+            (_, self.velocity) = integrate(
                 self.velocity,
                 acceleration,
                 drag,
@@ -255,7 +273,7 @@ impl TCBody {
                 let mut grounded_velocity = self.velocity;
                 grounded_velocity.y = 0.0;
                 apply_friction(&mut grounded_velocity, 1, friction * -self.velocity.y);
-                let end_velocity = velocity_after(
+                let (forward, _) = integrate(
                     grounded_velocity,
                     grounded_acceleration,
                     drag,
@@ -263,14 +281,13 @@ impl TCBody {
                     friction,
                     remaining,
                 );
-                let forward = (grounded_velocity + end_velocity) * (0.5 * remaining);
                 if let Some(step) = try_step_up(self.pos, voxel, &hit, forward) {
                     self.pos = step.landing;
                     acceleration = grounded_acceleration;
                     support = grounded_support;
                     // A second riser can stop the raised sweep before the tick ends.
                     let elapsed = remaining * step.fraction;
-                    self.velocity = velocity_after(
+                    (_, self.velocity) = integrate(
                         grounded_velocity,
                         acceleration,
                         drag,
@@ -509,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn drag_and_acceleration_give_the_same_velocity_across_tick_sizes() {
+    fn drag_and_acceleration_give_the_same_motion_across_tick_sizes() {
         for ticks in [1, 30, 240] {
             let mut body = TCBody::new(Vec3::ZERO);
             for _ in 0..ticks {
@@ -524,6 +541,7 @@ mod tests {
             }
             let expected = 3.0 * (1.0 - (-2.0_f32).exp());
             assert!((body.velocity.x - expected).abs() < 0.00001);
+            assert!((body.pos().x - (3.0 - expected / 2.0)).abs() < 0.00001);
         }
     }
 
@@ -536,6 +554,39 @@ mod tests {
         // Two elastic bounces reverse X twice. Y is undamped and Z tends toward 2.
         let expected = Vec3::new(6.0, 3.3, 2.0 - (-0.6_f32).exp());
         assert!(body.velocity.abs_diff_eq(expected, 0.00001));
+    }
+
+    #[test]
+    fn walking_applies_gravity_on_takeoff_but_the_floor_supports_rest() {
+        use crate::camera::{CameraConfig, CameraController, PlayerInput};
+
+        let config = CameraConfig {
+            drag: 1.0,
+            voxel_friction: 0.1,
+            voxel_restitution: 0.04,
+            jump_impulse: 12.0,
+            gravity: 30.0,
+            default_input_acc: 25.0,
+            max_input_acc_multiple: 1.0,
+            input_acc_change_sensitivity: 1.0,
+            air_control: 1.0,
+            sensitivity: 1.0,
+        };
+        let input = PlayerInput {
+            camera: CameraController::new(0.0, 0.0, false, &config),
+            movement: Vec3::ZERO,
+            jump_seq: 0,
+        };
+        let start = Vec3::Y * (1.0 + PLAYER_MIN_EXTENTS.y);
+        let mut body = TCBody::new(start);
+        let dt = 0.05;
+        input.tick(&mut body, dt, false, &Floor, &config);
+        assert_eq!(body.pos(), start);
+        assert_eq!(body.velocity, Vec3::ZERO);
+
+        input.tick(&mut body, dt, true, &Floor, &config);
+        let expected = (config.jump_impulse + config.gravity) * (-dt).exp() - config.gravity;
+        assert!((body.velocity.y - expected).abs() < 0.00001);
     }
 
     #[test]
@@ -695,9 +746,11 @@ mod tests {
         let start = Vec3::new(0.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5);
         let mut body = TCBody::new(start);
         let acceleration = Vec3::new(2.0, -10.0, 0.0);
-        body.step(0.25, Vec3::ZERO, acceleration, &Floor, 0.5, 0.25);
-        assert_eq!(body.velocity, Vec3::ZERO);
-        assert_eq!(body.pos(), start);
+        for drag in [Vec3::ZERO, Vec3::ONE] {
+            body.step(0.25, drag, acceleration, &Floor, 0.5, 0.25);
+            assert_eq!(body.velocity, Vec3::ZERO);
+            assert_eq!(body.pos(), start);
+        }
 
         body.step(0.25, Vec3::ZERO, acceleration, &Empty, 0.5, 0.25);
         assert_eq!(body.velocity, acceleration * 0.25);

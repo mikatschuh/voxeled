@@ -26,7 +26,7 @@ pub struct CameraConfig {
     pub default_input_acc: f32,
     pub max_input_acc_multiple: f32,
     pub input_acc_change_sensitivity: f32,
-    pub falling_multiplier: f32,
+    pub air_control: f32,
     pub sensitivity: f32,
 }
 
@@ -50,13 +50,13 @@ impl PlayerInput {
         let walking = !self.camera.free_cam;
         let mut acceleration = self.camera.acceleration(self.movement);
         if walking {
-            if Aabb::player(body.pos()).is_on_ground(voxel) {
-                if jump {
-                    body.add_impulse(Vec3::Y * config.jump_impulse);
-                }
+            let grounded = Aabb::player(body.pos()).is_on_ground(voxel);
+            if grounded {
+                body.add_impulse(Vec3::Y * config.jump_impulse * jump as u8 as f32);
             } else {
-                acceleration = acceleration * 0.1 + Vec3::NEG_Y * config.gravity;
+                acceleration *= config.air_control;
             }
+            acceleration.y -= config.gravity;
         }
         body.step_with_auto_step(
             dt,
