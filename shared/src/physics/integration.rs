@@ -19,7 +19,7 @@ pub struct Trajectory {
 }
 
 impl Trajectory {
-    fn stationary(pos: DVec3) -> Self {
+    pub fn stationary(pos: DVec3) -> Self {
         let mut points = arrayvec::ArrayVec::new();
         points.push((0.0, pos));
         Self { points }
@@ -178,13 +178,20 @@ fn integrate(
 }
 
 #[derive(Debug, Clone)]
-pub struct TCBody {
+pub struct Body {
     pos: DVec3,
     velocity: Vec3,
 }
 
-impl TCBody {
-    pub fn new(pos: Vec3) -> Self {
+impl Body {
+    pub fn new(pos: Vec3, velocity: Vec3) -> Self {
+        Self {
+            pos: pos.as_dvec3(),
+            velocity,
+        }
+    }
+
+    pub fn at(pos: Vec3) -> Self {
         Self {
             pos: pos.as_dvec3(),
             velocity: Vec3::ZERO,
@@ -367,7 +374,7 @@ mod tests {
                 StepTerrain(&[first + IVec3::Y, second + IVec3::Y, second + IVec3::Y * 2]);
             let start = Vec3::new(0.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5);
             for ticks in [1, 30, 240] {
-                let mut body = TCBody::new(start);
+                let mut body = Body::at(start);
                 body.add_impulse(direction.as_vec3() * 2.25);
                 for _ in 0..ticks {
                     body.step_with_auto_step(
@@ -395,7 +402,7 @@ mod tests {
     fn step_trajectory_lifts_before_crossing_the_riser() {
         let terrain = StepTerrain(&[IVec3::new(1, 1, 0)]);
         let start = Vec3::new(0.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5);
-        let mut body = TCBody::new(start);
+        let mut body = Body::at(start);
         body.add_impulse(Vec3::X);
         let path =
             body.step_with_auto_step(1.0, Vec3::ZERO, Vec3::ZERO, &terrain, (0.0, 0.0), true);
@@ -419,7 +426,7 @@ mod tests {
             (&[tread, IVec3::new(0, 4, 0)][..], 1.0),
             (&[tread][..], 2.5),
         ] {
-            let mut body = TCBody::new(Vec3::new(0.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5));
+            let mut body = Body::at(Vec3::new(0.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5));
             body.add_impulse(Vec3::X * speed);
             body.step_with_auto_step(
                 1.0,
@@ -445,7 +452,7 @@ mod tests {
             (true, 1.5, -1.0, 10.0),
         ] {
             let start_x = 1.0 - PLAYER_MAX_EXTENTS.x - 0.025;
-            let mut body = TCBody::new(Vec3::new(start_x, feet_y + PLAYER_MIN_EXTENTS.y, 0.5));
+            let mut body = Body::at(Vec3::new(start_x, feet_y + PLAYER_MIN_EXTENTS.y, 0.5));
             body.add_impulse(Vec3::new(3.0, vertical_speed, 0.0));
             body.step_with_auto_step(
                 1.0 / 30.0,
@@ -479,7 +486,7 @@ mod tests {
         }
 
         for (start_z, direction) in [(-0.5, 1.0), (1.5, -1.0)] {
-            let mut body = TCBody::new(Vec3::new(0.5, 4.0, start_z));
+            let mut body = Body::at(Vec3::new(0.5, 4.0, start_z));
             body.add_impulse(Vec3::Z * direction * 2.0);
             body.step(0.25, Vec3::ZERO, Vec3::ZERO, &ZWall, 0.0, 0.0);
             assert_eq!(
@@ -512,7 +519,7 @@ mod tests {
     fn impulses_accumulate_and_are_applied_once() {
         for fps in [30.0, 60.0, 240.0] {
             let dt: f32 = 1.0 / fps;
-            let mut body = TCBody::new(Vec3::ZERO);
+            let mut body = Body::at(Vec3::ZERO);
             body.add_impulse(Vec3::Y);
             body.add_impulse(Vec3::Y * 2.3);
 
@@ -528,7 +535,7 @@ mod tests {
     #[test]
     fn drag_and_acceleration_give_the_same_motion_across_tick_sizes() {
         for ticks in [1, 30, 240] {
-            let mut body = TCBody::new(Vec3::ZERO);
+            let mut body = Body::at(Vec3::ZERO);
             for _ in 0..ticks {
                 body.step(
                     1.0 / ticks as f32,
@@ -547,7 +554,7 @@ mod tests {
 
     #[test]
     fn wall_bounces_preserve_tangential_drag_and_apply_impulse_once() {
-        let mut body = TCBody::new(Vec3::new(0.0, 0.5, 0.5));
+        let mut body = Body::at(Vec3::new(0.0, 0.5, 0.5));
         body.add_impulse(Vec3::new(6.0, 3.3, 1.0));
         body.step(0.3, Vec3::Z * 2.0, Vec3::Z * 4.0, &Walls, 1.0, 0.0);
 
@@ -574,11 +581,11 @@ mod tests {
         };
         let input = PlayerInput {
             camera: CameraController::new(0.0, 0.0, false, &config),
-            movement: Vec3::ZERO,
+            input_vector: Vec3::ZERO,
             jump_seq: 0,
         };
         let start = Vec3::Y * (1.0 + PLAYER_MIN_EXTENTS.y);
-        let mut body = TCBody::new(start);
+        let mut body = Body::at(start);
         let dt = 0.05;
         input.tick(&mut body, dt, false, &Floor, &config);
         assert_eq!(body.pos(), start);
@@ -592,7 +599,7 @@ mod tests {
     #[test]
     fn jump_reaches_the_same_height_at_different_frame_rates() {
         for fps in [30, 60, 240] {
-            let mut body = TCBody::new(Vec3::ZERO);
+            let mut body = Body::at(Vec3::ZERO);
             body.add_impulse(Vec3::Y * 3.3);
             let mut peak: f32 = 0.0;
             for _ in 0..fps {
@@ -615,7 +622,7 @@ mod tests {
         let gravity = Vec3::NEG_Y * 9.81;
         let start = Vec3::Y * 4874.0;
         for frames_per_second in [30, 240, 1000] {
-            let mut body = TCBody::new(start);
+            let mut body = Body::at(start);
             for _ in 0..frames_per_second {
                 body.step(
                     1.0 / frames_per_second as f32,
@@ -633,7 +640,7 @@ mod tests {
 
     #[test]
     fn resting_contact_cancels_gravity_while_allowing_horizontal_motion() {
-        let mut body = TCBody::new(Vec3::new(0.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5));
+        let mut body = Body::at(Vec3::new(0.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5));
         for _ in 0..2 {
             body.step(
                 0.5,
@@ -651,7 +658,7 @@ mod tests {
 
     #[test]
     fn bounce_uses_impact_velocity_and_integrates_gravity_afterward() {
-        let mut body = TCBody::new(Vec3::new(0.5, 2.0 + PLAYER_MIN_EXTENTS.y, 0.5));
+        let mut body = Body::at(Vec3::new(0.5, 2.0 + PLAYER_MIN_EXTENTS.y, 0.5));
         body.add_impulse(Vec3::NEG_Y * 2.0);
         body.step(1.0, Vec3::ZERO, Vec3::NEG_Y * 4.0, &Floor, 1.0, 0.0);
 
@@ -663,7 +670,7 @@ mod tests {
     #[test]
     fn trajectory_reaches_the_wall_at_impact_before_rebounding() {
         let wall = 1.0 - PLAYER_MAX_EXTENTS.x;
-        let mut body = TCBody::new(Vec3::new(wall - 0.125, 0.5, 0.5));
+        let mut body = Body::at(Vec3::new(wall - 0.125, 0.5, 0.5));
         body.add_impulse(Vec3::X);
         let path =
             body.step_with_auto_step(0.15, Vec3::ZERO, Vec3::ZERO, &Walls, (1.0, 0.0), false);
@@ -674,7 +681,7 @@ mod tests {
 
     #[test]
     fn body_can_bounce_off_two_walls_in_one_tick() {
-        let mut body = TCBody::new(Vec3::new(0.0, 0.5, 0.5));
+        let mut body = Body::at(Vec3::new(0.0, 0.5, 0.5));
         body.add_impulse(Vec3::new(6.0, 0.0, 0.25));
         let gap = 2.0 - PLAYER_MIN_EXTENTS.x - PLAYER_MAX_EXTENTS.x;
         let expected_x = 6.0 * 0.3 - 2.0 * gap;
@@ -694,7 +701,7 @@ mod tests {
 
     #[test]
     fn impact_at_the_end_of_a_tick_updates_velocity() {
-        let mut body = TCBody::new(Vec3::splat(0.5));
+        let mut body = Body::at(Vec3::splat(0.5));
         let wall_contact = 1.0 - f64::from(PLAYER_MAX_EXTENTS.x);
         body.pos.x = wall_contact - 0.125;
         body.add_impulse(Vec3::X);
@@ -708,7 +715,7 @@ mod tests {
     fn impact_friction_uses_the_normal_impulse_and_clamps_tangential_speed() {
         let wall_contact = 1.0 - f64::from(PLAYER_MAX_EXTENTS.x);
         for (tangent, expected) in [(1.0, 0.4), (0.25, 0.0)] {
-            let mut body = TCBody::new(Vec3::splat(0.5));
+            let mut body = Body::at(Vec3::splat(0.5));
             body.pos.x = wall_contact - 0.125;
             body.add_impulse(Vec3::new(1.0, 0.75 * tangent, tangent));
             body.step(0.125, Vec3::ZERO, Vec3::ZERO, &Walls, 0.5, 0.5);
@@ -723,7 +730,7 @@ mod tests {
     #[test]
     fn resting_friction_slows_sliding_at_the_same_rate_across_tick_sizes() {
         for ticks in [4, 16] {
-            let mut body = TCBody::new(Vec3::new(0.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5));
+            let mut body = Body::at(Vec3::new(0.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5));
             body.add_impulse(Vec3::X * 6.0);
             for _ in 0..ticks {
                 body.step(
@@ -744,7 +751,7 @@ mod tests {
     #[test]
     fn resting_friction_holds_against_input_below_the_friction_limit() {
         let start = Vec3::new(0.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5);
-        let mut body = TCBody::new(start);
+        let mut body = Body::at(start);
         let acceleration = Vec3::new(2.0, -10.0, 0.0);
         for drag in [Vec3::ZERO, Vec3::ONE] {
             body.step(0.25, drag, acceleration, &Floor, 0.5, 0.25);

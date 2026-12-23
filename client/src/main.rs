@@ -1,3 +1,8 @@
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
 use glam::{DVec3, Vec2, Vec3};
 use input::InputEvents;
 use winit::{dpi::PhysicalSize, event::Event, event_loop::EventLoopWindowTarget};
@@ -5,13 +10,14 @@ use winit::{dpi::PhysicalSize, event::Event, event_loop::EventLoopWindowTarget};
 use crate::{
     config::{Config, ConfigFile},
     event_loop::{EventHandler, make_window},
-    gpu::{projection::View, window::Window},
+    gpu::{PlayerSprite, projection::View, window::Window},
     hot_reload::HotReload,
 };
 use voxine::{
-    ComposableGenerator, DeltaTime, Frustum, Gen3D, Noise, PlayerSnapshot,
+    ComposableGenerator, DeltaTime, EntityUpdate, Gen3D, Noise, PlayerEntity,
     camera::{CameraController, PlayerInput},
     config::TickConfig,
+    physics::{Body, Trajectory},
 };
 
 mod config;
@@ -35,7 +41,10 @@ struct FrameThread<'a> {
     tick_handle: voxine::TickHandle,
     camera: CameraController,
     jump_seq: u64,
-    snapshot: Option<PlayerSnapshot>,
+    /// Entity IDs to indexes into the sprites
+    entity_ids: HashMap<usize, usize>,
+    snapshot: Option<Snapshot>,
+    sprites: Vec<PlayerSprite>,
 
     config: Config,
     hot_reload: HotReload,
@@ -47,6 +56,12 @@ struct FrameThread<'a> {
     change_mesh: bool,
     camera_detatched: bool,
     paused: bool,
+}
+
+struct Snapshot {
+    published: Instant,
+    interval: Duration,
+    paths: Vec<Trajectory>,
 }
 
 impl EventHandler<'static> for FrameThread<'static> {
@@ -63,13 +78,31 @@ impl EventHandler<'static> for FrameThread<'static> {
         let seed: u64 = 0x21b9_cabc_bf21_272e; // 0x6bfb_9999_77f4_cd52;
         println!("world seed: {:16x}", seed);
 
+        let pos = Vec3::ZERO;
+        let camera = CameraController::new(0., 0., true, &config.camera);
+        let jump_seq = 0;
         Self {
-            camera: CameraController::new(0., 0., true, &config.camera),
-            jump_seq: 0,
+            camera,
+            jump_seq,
+            entity_ids: HashMap::from([(0, 0)]),
             snapshot: None,
+            sprites: vec![gpu::PlayerSprite {
+                pos,
+                facing: camera.horizontal_dir(),
+                look: camera.dir(),
+                up: camera.up(),
+            }],
+
             tick_handle: voxine::tick_thread(
                 TickConfig::from(&config),
-                config.starting_pos,
+                PlayerEntity {
+                    inputs: PlayerInput {
+                        camera,
+                        input_vector: Vec3::ZERO,
+                        jump_seq,
+                    },
+                    body: Body::at(pos),
+                },
                 ComposableGenerator::dirt(seed >> 31)
                     /* * ComposableGenerator::gen_2d(
                         voxine::Gen2D {
@@ -201,11 +234,26 @@ impl EventHandler<'static> for FrameThread<'static> {
             (Vec3::ZERO, false)
         };
         self.tick_handle
-            .inputs
+            .input_tx
             .push_latest(self.player_input(movement));
-        if let Ok(snapshot) = self.tick_handle.trajectories.pop() {
-            self.snapshot = Some(snapshot);
+        if let Ok(latest) = self.tick_handle.render_snapshot_rx.pop() {
+            let mut snapshot = Snapshot {
+                published: latest.published,
+                interval: latest.interval,
+                paths: vec![],
+            };
+            for (i, EntityUpdate { id, path }) in latest.entities.into_iter().enumerate() {
+                if let Some(index) = self.entity_ids.get_mut(&id) {
+                    snapshot.paths.push(path);
+                    *index = i;
+                } else {
+                    todo!();
+                }
+            }
+            self.snapshot = Some(latest);
         }
+        for entity in self.snapshot {}
+
         let now = std::time::Instant::now();
         let pos = self
             .snapshot
@@ -213,12 +261,16 @@ impl EventHandler<'static> for FrameThread<'static> {
             .map_or(self.config.starting_pos, |s| s.sample(now));
         let camera = &self.camera;
         if print_status {
-            let fps = if delta_seconds > 0.0 {
-                delta_seconds.recip()
-            } else {
+            let fps = if delta_seconds <= 0.0 {
                 0.0
+            } else {
+                delta_seconds.recip()
             };
-            let speed = self.snapshot.as_ref().map_or(0.0, PlayerSnapshot::speed);
+            let speed = self.snapshot.as_ref().map_or(0.0, |snapshot| {
+                snapshot
+                    .paths
+                    .avg_velocity(snapshot.paths, &snapshot.interval)
+            });
             println!("FPS: {fps}\tpos: {pos:?}\tvel: {:+12.5} kmh", speed * 3.6);
         }
         if !self.camera_detatched {
@@ -235,10 +287,9 @@ impl EventHandler<'static> for FrameThread<'static> {
             full_detail_range: self.config.full_detail_distance / 32.,
         };
 
-        self.gpu.set_print_perf(self.config.print_perf);
         if self.change_mesh {
             self.gpu.update_mesh(
-                &mut self.tick_handle.mesh_updates,
+                &mut self.tick_handle.mesh_update_rx,
                 self.config.gpu_mesh_upload_time,
             );
         }
@@ -249,7 +300,7 @@ impl EventHandler<'static> for FrameThread<'static> {
             look: camera.dir(),
             up: camera.up(),
         });
-        self.gpu.draw(frustum, sprite, control_flow);
+        self.gpu.draw(frustum, sprite.as_slice(), control_flow);
 
         self.input_events.end_frame();
         self.frames_drawn += 1;
@@ -266,7 +317,7 @@ impl EventHandler<'static> for FrameThread<'static> {
         if !window.focused() {
             self.paused = true;
             self.tick_handle
-                .inputs
+                .input_tx
                 .push_latest(self.player_input(Vec3::ZERO));
             self.input_events.clear_input();
         }
@@ -281,7 +332,7 @@ impl FrameThread<'static> {
     fn player_input(&self, movement: Vec3) -> PlayerInput {
         PlayerInput {
             camera: self.camera,
-            movement,
+            input_vector: movement,
             jump_seq: self.jump_seq,
         }
     }
@@ -290,7 +341,7 @@ impl FrameThread<'static> {
 impl Drop for FrameThread<'_> {
     fn drop(&mut self) {
         self.tick_handle
-            .updates
+            .updates_tx
             .push(voxine::Update::ShutDown)
             .unwrap();
     }

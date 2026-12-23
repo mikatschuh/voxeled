@@ -11,7 +11,7 @@ use rtrb::RingBuffer;
 use tokio::io;
 
 use crate::{
-    Chunk, ComposableGenerator, MeshReceiver,
+    Chunk, ComposableGenerator, MeshReceiver, MeshSender,
     camera::PlayerInput,
     chunk::ChunkID,
     config::{ConfigUpdate, TickConfig, WorkerConfig},
@@ -19,7 +19,7 @@ use crate::{
     mesh::MeshUpload,
     meshing::{BitMap2D, BitMap3D},
     mpsc,
-    physics::{TCBody, Trajectory},
+    physics::{Body, Trajectory},
     worker::{self, Context, Task},
     worker_pool::Threadpool,
     worker_spsc::WorkerSPMC,
@@ -28,40 +28,48 @@ use crate::{
 const MAX_LOD: usize = 16;
 
 pub enum Update {
-    ConfigUpdate { update: ConfigUpdate },
+    ConfigUpdate(ConfigUpdate),
     ShutDown,
 }
 
-pub struct PlayerSnapshot {
-    path: Trajectory,
-    published: Instant,
-    interval: Duration,
+pub struct RenderSnapshot {
+    pub published: Instant,
+    pub interval: Duration,
+    pub entities: Vec<EntityUpdate>,
+}
+pub struct EntityUpdate {
+    pub id: usize,
+    pub path: Trajectory,
 }
 
-impl PlayerSnapshot {
-    pub fn speed(&self) -> f32 {
-        self.path.sample(0.0).distance(self.path.sample(1.0)) / self.interval.as_secs_f32()
+impl Trajectory {
+    pub fn avg_velocity(&self, interval: &Duration) -> f32 {
+        self.sample(0.0).distance(self.sample(1.0)) / interval.as_secs_f32()
     }
 
-    pub fn sample(&self, now: Instant) -> Vec3 {
-        let elapsed = now.saturating_duration_since(self.published);
-        self.path
-            .sample(elapsed.as_secs_f32() / self.interval.as_secs_f32())
+    pub fn sample_at(&self, at: Instant, published: Instant, interval: Duration) -> Vec3 {
+        let elapsed = at.saturating_duration_since(published);
+        self.sample(elapsed.as_secs_f32() / interval.as_secs_f32())
     }
 }
 
 pub struct TickHandle {
-    pub updates: rtrb::Producer<Update>,
-    pub mesh_updates: MeshReceiver,
-    pub inputs: mpsc::Sender<PlayerInput>,
-    pub trajectories: mpsc::Receiver<PlayerSnapshot>,
+    pub updates_tx: rtrb::Producer<Update>,
+    pub mesh_update_rx: MeshReceiver,
+    pub input_tx: mpsc::Sender<PlayerInput>,
+    pub render_snapshot_rx: mpsc::Receiver<RenderSnapshot>,
 }
 
 pub struct FrameHandle {
-    updates: rtrb::Consumer<Update>,
-    mesh_updates: mpsc::Sender<(ChunkID, MeshUpload)>,
-    inputs: mpsc::Receiver<PlayerInput>,
-    trajectories: mpsc::Sender<PlayerSnapshot>,
+    pub updates_rx: rtrb::Consumer<Update>,
+    pub mesh_update_tx: MeshSender,
+    pub input_rx: mpsc::Receiver<PlayerInput>,
+    pub render_snapshot_tx: mpsc::Sender<RenderSnapshot>,
+}
+
+pub struct PlayerEntity {
+    pub inputs: PlayerInput,
+    pub body: Body,
 }
 
 pub struct TickThread {
@@ -87,11 +95,10 @@ pub struct TickThread {
     collider: HashMap<ChunkID, BitMap3D>,
     collider_rx: mpsc::Receiver<(ChunkID, Box<[[u32; 32]; 32]>)>,
 
-    player: TCBody,
-    last_player_pos: Option<Vec3>,
     worker_pos: Arc<RwLock<Vec3>>,
-    input: Option<PlayerInput>,
-    jump_seq: u64,
+
+    player: PlayerEntity,
+    entities: Vec<PlayerEntity>,
 
     tick_count: usize,
     last_tps_print: usize,
@@ -101,11 +108,11 @@ pub struct TickThread {
 impl TickThread {
     fn new(
         config: TickConfig,
-        start: Vec3,
+        player: PlayerEntity,
         world_generator: ComposableGenerator,
         frame_handle: FrameHandle,
     ) -> Result<TickThread, io::Error> {
-        let mut working_class = WorkerSPMC::new();
+        let mut worker_tx = WorkerSPMC::new();
 
         let (chunk_tx, chunk_rx) = mpsc::new(config.chunk_queue_cap);
         let (discarded_tasks_tx, discarded_tasks_rx) = mpsc::new(config.discarded_tasks_queue_cap);
@@ -116,12 +123,12 @@ impl TickThread {
             .saturating_sub(2)
             .min(config.worker_count)
             .max(1); // minus main + tick thread
-        let worker_pos = Arc::new(RwLock::new(start));
+        let worker_pos = Arc::new(RwLock::new(player.body.pos()));
         let _threadpool = Threadpool::new(worker_count, |_| worker::Context {
             config: WorkerConfig::from(&config),
-            config_queue: working_class.add_config_queue(config.worker_config_queue_cap),
+            config_queue: worker_tx.add_config_queue(config.worker_config_queue_cap),
 
-            task_queues: working_class.add_task_queues(config.task_queue_cap, MAX_LOD),
+            task_queues: worker_tx.add_task_queues(config.task_queue_cap, MAX_LOD),
             player_pos: worker_pos.clone(),
 
             world_generator: world_generator.clone(),
@@ -132,21 +139,19 @@ impl TickThread {
             collider_tx: collider_tx.clone(),
             solid_map_tx: solid_maps_tx.clone(),
 
-            meshes: frame_handle.mesh_updates.clone(),
+            meshes: frame_handle.mesh_update_tx.clone(),
         })?;
 
         let state = TickThread {
             pending_worker_config_update: None,
-            last_player_pos: None,
             generation: SphereGeneratorAllocations::default(config.max_chunks),
             chunks: HashMap::with_capacity(10_000),
             chunks_left: 0,
             retry_chunk: None,
             submitted_chunks: HashSet::with_capacity(10_000),
             collider: HashMap::<ChunkID, BitMap3D>::with_capacity(10_000),
-            input: None,
-            jump_seq: 0,
-            player: TCBody::new(start),
+            player,
+            entities: vec![],
             solid_map: [
                 HashMap::with_capacity(10_000),
                 HashMap::with_capacity(10_000),
@@ -162,7 +167,7 @@ impl TickThread {
             chunk_rx,
             collider_rx,
             _threadpool,
-            worker_tx: working_class,
+            worker_tx,
             worker_pos,
             discarded_tasks_rx,
             solid_map_rx,
@@ -177,21 +182,13 @@ impl TickThread {
         let tick_start = Instant::now();
 
         // update configs
-        for _ in 0..self.frame_handle.updates.slots() {
-            let Ok(update) = self.frame_handle.updates.pop() else {
+        for _ in 0..self.frame_handle.updates_rx.slots() {
+            let Ok(update) = self.frame_handle.updates_rx.pop() else {
                 break;
             };
             use Update::*;
             match update {
-                ConfigUpdate { update } => {
-                    if self.config.full_detail_distance != update.full_detail_distance
-                        || self.config.total_generation_distance != update.total_generation_distance
-                        || self.config.max_chunks != update.max_chunks
-                        || self.config.task_cancelation_lod_threshold
-                            != update.task_cancelation_lod_threshold
-                    {
-                        self.last_player_pos = None;
-                    }
+                ConfigUpdate(update) => {
                     let new_worker_config = WorkerConfig::from(&update);
                     if new_worker_config != WorkerConfig::from(&self.config) {
                         self.pending_worker_config_update = Some(new_worker_config);
@@ -216,27 +213,41 @@ impl TickThread {
             self.collider.insert(chunk, *map);
         }
 
-        if let Ok(latest) = self.frame_handle.inputs.pop() {
-            self.input = Some(latest);
-        }
-        if let Some(controls) = &self.input {
-            let jump = controls.jump_seq != self.jump_seq;
-            self.jump_seq = controls.jump_seq;
-            // Exactly one simulation interval, even after an overrun.
-            let path = controls.tick(
-                &mut self.player,
-                interval.as_secs_f32(),
-                jump,
-                &self.collider,
-                &self.config.camera,
-            );
-            *self.worker_pos.write() = self.player.pos();
-            self.frame_handle.trajectories.push_latest(PlayerSnapshot {
-                path,
+        let jump = self.frame_handle.input_rx.pop().map_or_default(|latest| {
+            let jump = self.player.inputs.jump_seq != latest.jump_seq;
+            self.player.inputs = latest;
+            jump
+        });
+
+        let last_player_pos = (self.player.body.pos() / 32.).round();
+        let entities = self
+            .entities
+            .iter_mut()
+            .map(|e| (e, false))
+            .chain([(&mut self.player, jump)])
+            .map(|(entity, jump)| {
+                entity.body.tick(
+                    interval.as_secs_f32(),
+                    &entity.inputs.camera,
+                    entity.inputs.input_vector,
+                    jump,
+                    &self.collider,
+                    &self.config.camera,
+                )
+            })
+            .rev()
+            .enumerate()
+            .map(|(id, path)| EntityUpdate { id, path })
+            .collect();
+
+        *self.worker_pos.write() = self.player.body.pos();
+        self.frame_handle
+            .render_snapshot_tx
+            .push_latest(RenderSnapshot {
                 published: Instant::now(),
                 interval,
+                entities,
             });
-        }
 
         if let Some(update) = &self.pending_worker_config_update
             && self.worker_tx.try_submit_config(update).is_ok()
@@ -269,10 +280,9 @@ impl TickThread {
             }
         }
 
-        let center = (self.player.pos() / 32.).round();
-        if Some(center) != self.last_player_pos {
-            self.last_player_pos = Some(center);
-            self.generation.restart(center);
+        let new_player_pos = (self.player.body.pos() / 32.).round();
+        if new_player_pos != last_player_pos {
+            self.generation.restart(new_player_pos);
             self.chunks_left = self.config.max_chunks;
             self.retry_chunk = None;
         }
@@ -289,7 +299,7 @@ impl TickThread {
                     break;
                 }
                 let Some(chunk) = self.generation.advance(
-                    center,
+                    new_player_pos,
                     self.config.full_detail_distance,
                     self.config.total_generation_distance,
                 ) else {
@@ -347,29 +357,29 @@ impl TickThread {
 
 pub fn tick_thread(
     config: TickConfig,
-    start: Vec3,
+    player: PlayerEntity,
     world_generator: ComposableGenerator,
 ) -> Result<TickHandle, io::Error> {
     // frame thread interface
     let (updates_tx, updates_rx) = RingBuffer::new(16);
 
-    let (inputs_tx, input_rx) = mpsc::new::<PlayerInput>(1);
-    let (trajectory_tx, trajectories_rx) = mpsc::new(1);
+    let (input_tx, input_rx) = mpsc::new::<PlayerInput>(1);
+    let (render_snapshot_tx, render_snapshot_rx) = mpsc::new::<RenderSnapshot>(1);
 
-    let (mesh_updates_tx, mesh_updates_rx) =
+    let (mesh_update_tx, mesh_update_rx) =
         mpsc::new::<(ChunkID, MeshUpload)>(config.mesh_queue_cap);
 
     let frame_handle = FrameHandle {
-        updates: updates_rx,
-        mesh_updates: mesh_updates_tx,
-        inputs: input_rx,
-        trajectories: trajectory_tx,
+        updates_rx,
+        mesh_update_tx,
+        input_rx,
+        render_snapshot_tx,
     };
 
     thread::Builder::new()
         .name("tick thread".to_owned())
         .spawn(move || -> Result<(), io::Error> {
-            let mut state = TickThread::new(config, start, world_generator, frame_handle)?;
+            let mut state = TickThread::new(config, player, world_generator, frame_handle)?;
             loop {
                 if state.tick().is_err() {
                     break;
@@ -380,10 +390,10 @@ pub fn tick_thread(
         })?;
 
     let tick_handle = TickHandle {
-        updates: updates_tx,
-        inputs: inputs_tx,
-        trajectories: trajectories_rx,
-        mesh_updates: mesh_updates_rx,
+        updates_tx,
+        input_tx,
+        render_snapshot_rx,
+        mesh_update_rx,
     };
     Ok(tick_handle)
 }
@@ -402,7 +412,7 @@ mod tests {
     #[test]
     fn playback_uses_the_completed_tick_and_holds_during_an_overrun() {
         let interval = tick_interval(60.0);
-        let mut player = TCBody::new(Vec3::ZERO);
+        let mut player = Body::at(Vec3::ZERO);
         player.add_impulse(Vec3::X * 60.0);
         let empty = HashMap::<ChunkID, BitMap3D>::new();
         let published = Instant::now();
@@ -416,7 +426,7 @@ mod tests {
                 (0.0, 0.0),
                 false,
             );
-            tx.push_latest(PlayerSnapshot {
+            tx.push_latest(Snapshot {
                 path,
                 published,
                 interval,

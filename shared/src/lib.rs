@@ -22,9 +22,6 @@ mod worker_pool;
 mod worker_spsc;
 mod world_gen;
 
-#[cfg(test)]
-mod test;
-
 mod time;
 mod voxel;
 
@@ -37,14 +34,14 @@ pub fn block_axis(n: f32) -> i32 {
 }
 
 pub type MeshReceiver = MpscReceiver<(ChunkID, MeshUpload)>;
+pub type MeshSender = MpscSender<(ChunkID, MeshUpload)>;
 
 pub use chunk::{Chunk, ChunkID, Lod, VoxelType};
 pub use flood_fill::SphereGeneratorAllocations;
-pub use frustum::{Frustum, FrustumAllocations};
 pub use mesh::{Instance, MeshUpload, TextureID};
 pub use mpsc::{Receiver as MpscReceiver, Sender as MpscSender, new as mpsc_channel};
 pub use random::Noise;
-pub use tick::{PlayerSnapshot, TickHandle, Update, tick_thread};
+pub use tick::{EntityUpdate, PlayerEntity, RenderSnapshot, TickHandle, Update, tick_thread};
 pub use time::DeltaTime;
 pub use voxel::VoxelTypes;
 pub use world_gen::{

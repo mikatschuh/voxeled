@@ -32,7 +32,7 @@ pub(crate) use shader::ShaderSettings;
 pub struct Gpu<'a> {
     // bind groups:
     sprite_bind_group: wgpu::BindGroup,
-    sprite_vertices: wgpu::Buffer,
+    sprite_instances: wgpu::Buffer,
     sprite_pipeline: wgpu::RenderPipeline,
     diffuse_bind_group: wgpu::BindGroup,
     camera_bind_group: wgpu::BindGroup,
@@ -65,7 +65,7 @@ pub struct Gpu<'a> {
 
     vram_cache: gpu_allocator::GPUSlotAllocator,
     mesh_map: HashMap<voxine::ChunkID, ([u64; 6], u64, gpu_allocator::SlotID)>,
-    frustum_allocs: voxine::FrustumAllocations,
+    frustum_allocs: voxine::frustum::FrustumAllocations,
     perf_stats: Option<PerformanceStats>,
 }
 
@@ -307,15 +307,10 @@ impl<'a> Gpu<'a> {
 
             mesh_map: HashMap::with_capacity(10_000),
             vram_cache: GPUSlotAllocator::new(32 * 32 * 4, 100_000),
-            frustum_allocs: voxine::FrustumAllocations::default(config.max_chunks),
+            frustum_allocs: voxine::frustum::FrustumAllocations::default(config.max_chunks),
 
             sprite_pipeline,
-            sprite_vertices: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Player sprite vertices"),
-                size: size_of::<[sprite::Vertex; 8]>() as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            sprite_instances: sprite::Instance::buffer(&device, 1),
             sprite_bind_group: texture_group(Texture::from_images(
                 &device,
                 &queue,
@@ -516,7 +511,7 @@ impl<'a> Gpu<'a> {
                 "Player sprite",
                 "sprite_vs",
                 "sprite_fs",
-                sprite::Vertex::layout(),
+                sprite::Instance::layout(),
             ),
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("Post Processing Pipeline"),
@@ -681,11 +676,11 @@ impl<'a> Gpu<'a> {
     ///
     pub fn draw(
         &mut self,
-        frustum: voxine::Frustum,
-        sprite: Option<PlayerSprite>,
+        frustum: voxine::frustum::Frustum,
+        sprites: &[PlayerSprite],
         control_flow: &EventLoopWindowTarget<()>,
     ) {
-        match self.try_draw(frustum, sprite) {
+        match self.try_draw(frustum, sprites) {
             Ok(_) => {}
             // Reconfigure the surface if it's lost or outdated
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => self.reconfigure(),
@@ -705,8 +700,8 @@ impl<'a> Gpu<'a> {
 
     fn try_draw(
         &mut self,
-        frustum: voxine::Frustum,
-        sprite: Option<PlayerSprite>,
+        frustum: voxine::frustum::Frustum,
+        sprites: &[PlayerSprite],
     ) -> Result<(), wgpu::SurfaceError> {
         let draw_start = self.perf_stats.as_ref().map(|_| Instant::now());
         let output = self.surface.get_current_texture()?;
@@ -802,17 +797,19 @@ impl<'a> Gpu<'a> {
                     },
                 );
             }
-            if let Some(sprite) = sprite {
-                self.queue.write_buffer(
-                    &self.sprite_vertices,
-                    0,
-                    bytemuck::cast_slice(&sprite.vertices()),
+            if !sprites.is_empty() {
+                let count = u32::try_from(sprites.len()).expect("too many sprites");
+                sprite::Instance::upload(
+                    &self.device,
+                    &self.queue,
+                    &mut self.sprite_instances,
+                    sprites,
                 );
                 render_pass.set_pipeline(&self.sprite_pipeline);
                 render_pass.set_bind_group(0, &self.sprite_bind_group, &[]);
-                render_pass.set_vertex_buffer(0, self.sprite_vertices.slice(..));
-                render_pass.draw(0..4, 0..1); // Body
-                render_pass.draw(4..8, 0..1); // Head
+                render_pass.set_vertex_buffer(0, self.sprite_instances.slice(..));
+                render_pass.draw(0..4, 0..count); // Body
+                render_pass.draw(4..8, 0..count); // Head
             }
         }
         if let (Some(stats), Some(start)) = (&mut self.perf_stats, main_pass_start) {

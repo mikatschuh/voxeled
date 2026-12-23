@@ -10,52 +10,71 @@ pub struct PlayerSprite {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-pub(super) struct Vertex {
-    position: [f32; 3],
-    uv: [f32; 2],
+pub(super) struct Instance {
+    pos: [f32; 3],
+    body_right: [f32; 3],
+    head_right: [f32; 3],
+    head_up: [f32; 3],
+    neck_and_feet_y: [f32; 2],
 }
 
-impl Vertex {
+impl Instance {
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
-        const ATTRIBUTES: [wgpu::VertexAttribute; 2] =
-            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
+        const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3, 4 => Float32x2
+        ];
         wgpu::VertexBufferLayout {
             array_stride: size_of::<Self>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
+            step_mode: wgpu::VertexStepMode::Instance,
             attributes: &ATTRIBUTES,
+        }
+    }
+
+    pub fn buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Player sprite instances"),
+            size: capacity * size_of::<Self>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    pub fn upload(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        buffer: &mut wgpu::Buffer,
+        sprites: &[PlayerSprite],
+    ) {
+        let stride = size_of::<Self>() as u64;
+        let count = sprites.len() as u64;
+        if count * stride > buffer.size() {
+            let limit = device.limits().max_buffer_size / stride;
+            assert!(count <= limit, "player sprites exceed GPU buffer limit");
+            *buffer = Self::buffer(device, count.next_power_of_two().min(limit));
+        }
+        let size = wgpu::BufferSize::new(count * stride).unwrap();
+        let mut upload = queue.write_buffer_with(buffer, 0, size).unwrap();
+        let (instances, _) = upload.as_chunks_mut::<{ size_of::<Self>() }>();
+        for (dst, sprite) in instances.iter_mut().zip(sprites) {
+            dst.copy_from_slice(bytemuck::bytes_of(&sprite.instance()));
         }
     }
 }
 
-const HEAD_V: f32 = 16.0 / 46.0;
-
 impl PlayerSprite {
-    pub(super) fn vertices(&self) -> [Vertex; 8] {
+    fn instance(&self) -> Instance {
         let bounds = Aabb::player(self.pos);
         let half_width = (bounds.max.x - bounds.min.x) * 0.5;
         let body_right = Vec3::Y.cross(self.facing) * half_width;
-        let neck = self.pos - Vec3::Y * half_width;
-        let feet = Vec3::new(self.pos.x, bounds.min.y, self.pos.z);
-
-        // Use yaw for the tilt axis so it stays defined even when looking straight up.
+        // Yaw keeps the tilt axis defined even when looking straight up.
         let head_right = self.up.cross(self.facing) * half_width;
-        let head_up = self.look.cross(head_right);
-        let top = self.pos + head_up;
-        let chin = self.pos - head_up;
-        [
-            (neck - body_right, [0., HEAD_V]),
-            (feet - body_right, [0., 1.]),
-            (neck + body_right, [1., HEAD_V]),
-            (feet + body_right, [1., 1.]),
-            (top - head_right, [0., 0.]),
-            (chin - head_right, [0., HEAD_V]),
-            (top + head_right, [1., 0.]),
-            (chin + head_right, [1., HEAD_V]),
-        ]
-        .map(|(position, uv)| Vertex {
-            position: position.to_array(),
-            uv,
-        })
+        Instance {
+            pos: self.pos.to_array(),
+            body_right: body_right.to_array(),
+            head_right: head_right.to_array(),
+            head_up: self.look.cross(head_right).to_array(),
+            neck_and_feet_y: [self.pos.y - half_width, bounds.min.y],
+        }
     }
 }
 
@@ -64,58 +83,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn level_head_meets_body_at_the_texture_split() {
-        let pos = Vec3::new(-1.25, 4.125, 3.75);
-        let bounds = Aabb::player(pos);
-        for facing in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
-            let vertices = PlayerSprite {
+    fn level_heads_meet_their_own_bodies() {
+        for (i, facing) in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z]
+            .into_iter()
+            .enumerate()
+        {
+            let pos = Vec3::new(-1.25, 4.125, 3.75) * (i + 1) as f32;
+            let bounds = Aabb::player(pos);
+            let instance = PlayerSprite {
                 pos,
                 facing,
                 look: facing,
                 up: Vec3::Y,
             }
-            .vertices();
-            for (neck, chin) in [(0, 5), (2, 7)] {
-                assert_eq!(vertices[neck].position, vertices[chin].position);
-                assert_eq!(vertices[neck].uv, vertices[chin].uv);
-                assert_eq!(vertices[neck].uv[1], 16. / 46.);
-            }
-            let [_, bl, _, br, tl, _, tr, _] = vertices.map(|v| Vec3::from(v.position));
-            assert_eq!((tl + tr) * 0.5, Vec3::new(pos.x, bounds.max.y, pos.z));
-            assert_eq!((bl + br) * 0.5, Vec3::new(pos.x, bounds.min.y, pos.z));
-            assert_eq!(tr - tl, br - bl);
+            .instance();
+            assert_eq!(instance.pos, pos.to_array());
+            assert_eq!(instance.head_right, instance.body_right);
             assert_eq!(
-                (tr - tl).cross(Vec3::Y),
+                Vec3::from(instance.body_right).cross(Vec3::Y) * 2.,
                 facing * (bounds.max.x - bounds.min.x)
             );
+            let [neck, feet] = instance.neck_and_feet_y;
+            assert_eq!(feet, bounds.min.y);
+            assert_eq!(pos.y - instance.head_up[1], neck);
+            assert_eq!(pos.y + instance.head_up[1], bounds.max.y);
         }
     }
 
     #[test]
     fn pitch_and_inversion_rotate_only_the_head_about_the_eye_position() {
         let pos = Vec3::new(1.25, 2., -0.5);
-        let positions = |look, up| {
+        let instance = |look, up| {
             PlayerSprite {
                 pos,
                 facing: Vec3::X,
                 look,
                 up,
             }
-            .vertices()
-            .map(|v| Vec3::from(v.position))
+            .instance()
         };
-        let level = positions(Vec3::X, Vec3::Y);
+        let level = instance(Vec3::X, Vec3::Y);
         for (look, up, expected_top) in [
             (Vec3::Y, Vec3::Y, -Vec3::X),
             (-Vec3::Y, Vec3::Y, Vec3::X),
             (Vec3::X, -Vec3::Y, -Vec3::Y),
         ] {
-            let tilted = positions(look, up);
-            assert_eq!(tilted[..4], level[..4]);
-            let [_, _, _, _, tl, bl, tr, br] = tilted;
-            assert_eq!((tl + br) * 0.5, pos);
-            assert_eq!(tl - bl, expected_top);
-            assert_eq!((tr - tl).cross(tl - bl), look);
+            let tilted = instance(look, up);
+            assert_eq!(tilted.pos, level.pos);
+            assert_eq!(tilted.body_right, level.body_right);
+            assert_eq!(tilted.neck_and_feet_y, level.neck_and_feet_y);
+            let head_up = Vec3::from(tilted.head_up) * 2.;
+            assert_eq!(head_up, expected_top);
+            assert_eq!((Vec3::from(tilted.head_right) * 2.).cross(head_up), look);
         }
     }
 }

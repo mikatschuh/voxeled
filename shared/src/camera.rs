@@ -3,7 +3,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::physics::{Aabb, TCBody, Trajectory, Voxel};
+use crate::physics::{Aabb, Body, Trajectory, Voxel};
 
 pub fn dir_from_angle(yaw: f32, pitch: f32) -> Vec3 {
     let (sin_pitch, cos_pitch) = pitch.sin_cos();
@@ -33,38 +33,39 @@ pub struct CameraConfig {
 #[derive(Debug, Clone, Copy)]
 pub struct PlayerInput {
     pub camera: CameraController,
-    pub movement: Vec3,
+    /// We trust that this is already normalized because of potential gamepad input
+    pub input_vector: Vec3,
     /// Absolute counter so later render frames cannot overwrite a press.
     pub jump_seq: u64,
 }
 
-impl PlayerInput {
+impl Body {
     pub(crate) fn tick(
-        &self,
-        body: &mut TCBody,
+        &mut self,
         dt: f32,
+        camera: &CameraController,
+        input_vector: Vec3,
         jump: bool,
         voxel: &impl Voxel,
         config: &CameraConfig,
     ) -> Trajectory {
-        let walking = !self.camera.free_cam;
-        let mut acceleration = self.camera.acceleration(self.movement);
-        if walking {
-            let grounded = Aabb::player(body.pos()).is_on_ground(voxel);
+        let mut acceleration = camera.acceleration(input_vector);
+        if !camera.free_cam() {
+            let grounded = Aabb::player(self.pos()).is_on_ground(voxel);
             if grounded {
-                body.add_impulse(Vec3::Y * config.jump_impulse * jump as u8 as f32);
+                self.add_impulse(Vec3::Y * config.jump_impulse * jump as u8 as f32);
             } else {
                 acceleration *= config.air_control;
             }
             acceleration.y -= config.gravity;
         }
-        body.step_with_auto_step(
+        self.step_with_auto_step(
             dt,
             Vec3::splat(config.drag),
             acceleration,
             voxel,
             (config.voxel_restitution, config.voxel_friction),
-            walking,
+            !camera.free_cam(),
         )
     }
 }

@@ -11,7 +11,7 @@ The desktop client runs the voxel engine locally. `server/` is a very early, ind
 
 ## Architecture
 
-The main line runs between the frame thread and the tick thread. The frame thread runs on a frame loop (technically operating system events) and does rendering and player input 
+The main line runs between the frame thread (sometimes called render thread) and the tick thread (sometimes called physics thread). The frame thread runs on a frame loop (technically operating system events) and does rendering and player input 
 and the tick thread runs on a tick loop and ticks the simulation. There are worker threads that tasks are distributed to by the tick thread.
 All workers send meshes to the frame thread using a dedicated MPSP queue.
 
@@ -19,7 +19,7 @@ All workers send meshes to the frame thread using a dedicated MPSP queue.
 
 Run `cargo run -p client` from the repository root so the client can find `config.toml`, `keymap.json`, and `shader/`.
 
-- `cargo check -p client -p input -p voxine` checks the desktop app and its local crates.
+- `cargo clippy -p client -p input -p voxine` checks the desktop app and its local crates.
 - `cargo test -p client -p input -p voxine` runs their tests.
 - `cargo fmt --check -p client -p input -p voxine` checks Rust formatting for those crates.
 

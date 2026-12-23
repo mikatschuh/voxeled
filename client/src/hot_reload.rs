@@ -137,26 +137,31 @@ impl FrameThread<'_> {
             }
         }
 
-        if let Some(pending) = &self.pending_config_update {
-            let live_config = LiveConfig::from(pending);
-            let update = voxine::Update::ConfigUpdate {
-                update: ConfigUpdate::from(&live_config),
-            };
-            if self.tick_handle.updates.push(update).is_ok() {
-                self.config.update(live_config);
-                self.gpu.set_present_mode(self.config.vsync.into());
-                self.pending_config_update = None;
-                log::info!("Reloaded config.toml");
-            }
-        }
+        let reloaded = self.try_update_config_success();
 
         let settings = ShaderSettings::from(&self.config);
-        if requests.shader || settings != old_shader_settings {
+        if requests.shader || reloaded && settings != old_shader_settings {
             match pollster::block_on(self.gpu.reload_shader(settings)) {
                 Ok(()) => log::info!("Reloaded shaders"),
                 Err(error) => log::warn!("Reloading shaders: {error}"),
             }
         }
+    }
+
+    pub fn try_update_config_success(&mut self) -> bool {
+        if let Some(pending) = &self.pending_config_update {
+            let live_config = LiveConfig::from(pending);
+            let update = voxine::Update::ConfigUpdate(ConfigUpdate::from(&live_config));
+            if self.tick_handle.updates_tx.push(update).is_ok() {
+                self.config.update(live_config);
+                self.gpu.set_present_mode(self.config.vsync.into());
+                self.gpu.set_print_perf(self.config.print_perf);
+                self.pending_config_update = None;
+                log::info!("Reloaded config.toml");
+                return true;
+            }
+        }
+        false
     }
 }
 
