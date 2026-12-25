@@ -62,7 +62,7 @@ impl Aabb {
             return None;
         }
 
-        let positive = delta.to_array().map(|movement| movement > 0.0);
+        let positive = delta.to_array().map(|x| x > 0.0);
         let leading_face: [f32; 3] = array::from_fn(|axis| {
             if positive[axis] {
                 self.max[axis]

@@ -34,7 +34,7 @@ pub struct CameraConfig {
 pub struct PlayerInput {
     pub camera: CameraController,
     /// We trust that this is already normalized because of potential gamepad input
-    pub input_vector: Vec3,
+    pub input_vec: Vec3,
     /// Absolute counter so later render frames cannot overwrite a press.
     pub jump_seq: u64,
 }

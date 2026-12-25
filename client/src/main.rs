@@ -12,7 +12,8 @@ use crate::{
     sprite::sample_sprites,
 };
 use voxine::{
-    ComposableGenerator, DeltaTime, Gen3D, Noise, PlayerEntity, RenderSnapshot,
+    ComposableGenerator, DeltaTime, EntityInputUpdate, Gen3D, InputSnapshot, LOCAL_PLAYER_ID,
+    Noise, PlayerEntity, RenderSnapshot,
     camera::{CameraController, PlayerInput},
     config::TickConfig,
     frustum::Frustum,
@@ -80,9 +81,9 @@ impl EventHandler<'static> for FrameThread<'static> {
             tick_handle: voxine::tick_thread(
                 TickConfig::from(&config),
                 PlayerEntity {
-                    inputs: PlayerInput {
+                    input: PlayerInput {
                         camera,
-                        input_vector: Vec3::ZERO,
+                        input_vec: Vec3::ZERO,
                         jump_seq,
                     },
                     body: Body::at(pos),
@@ -171,7 +172,7 @@ impl EventHandler<'static> for FrameThread<'static> {
         let camera = &mut self.camera;
         let accept_input = !self.paused && window.focused();
 
-        let (movement, print_status) = if accept_input {
+        let (input_vec, print_status) = if accept_input {
             if input_map.free_cam {
                 camera.toggle_free_cam();
             }
@@ -207,19 +208,11 @@ impl EventHandler<'static> for FrameThread<'static> {
                 self.jump_seq = self.jump_seq.wrapping_add(1);
             }
 
-            let movement = if camera.free_cam() {
-                self.input_events.clamped_3d_input()
-            } else {
-                let movement = self.input_events.clamped_2d_input();
-                Vec3::new(movement.x, 0., movement.y)
-            };
-            (movement, input_map.status)
+            (self.input_vec(), input_map.status)
         } else {
             (Vec3::ZERO, false)
         };
-        self.tick_handle
-            .input_tx
-            .push_latest(self.player_input(movement));
+        self.publish_player_input(input_vec);
         if let Ok(latest) = self.tick_handle.render_snapshot_rx.pop() {
             self.snapshot = Some(latest);
         }
@@ -283,9 +276,7 @@ impl EventHandler<'static> for FrameThread<'static> {
         window.set_cursor_captured(window.focused() && !self.paused);
         if !window.focused() {
             self.paused = true;
-            self.tick_handle
-                .input_tx
-                .push_latest(self.player_input(Vec3::ZERO));
+            self.publish_player_input(Vec3::ZERO);
             self.input_events.clear_input();
         }
     }
@@ -296,11 +287,25 @@ impl EventHandler<'static> for FrameThread<'static> {
 }
 
 impl FrameThread<'static> {
-    fn player_input(&self, movement: Vec3) -> PlayerInput {
-        PlayerInput {
-            camera: self.camera,
-            input_vector: movement,
-            jump_seq: self.jump_seq,
+    fn publish_player_input(&self, input_vec: Vec3) {
+        self.tick_handle.input_tx.push_latest(InputSnapshot {
+            inputs: vec![EntityInputUpdate {
+                id: LOCAL_PLAYER_ID,
+                input: PlayerInput {
+                    camera: self.camera,
+                    input_vec,
+                    jump_seq: self.jump_seq,
+                },
+            }],
+        })
+    }
+
+    fn input_vec(&self) -> Vec3 {
+        if self.camera.free_cam() {
+            self.input_events.clamped_3d_input()
+        } else {
+            let movement = self.input_events.clamped_2d_input();
+            Vec3::new(movement.x, 0., movement.y)
         }
     }
 }

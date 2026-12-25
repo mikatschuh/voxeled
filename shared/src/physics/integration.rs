@@ -581,24 +581,17 @@ mod tests {
         };
         let input = PlayerInput {
             camera: CameraController::new(0.0, 0.0, false, &config),
-            input_vector: Vec3::ZERO,
+            input_vec: Vec3::ZERO,
             jump_seq: 0,
         };
         let start = Vec3::Y * (1.0 + PLAYER_MIN_EXTENTS.y);
         let mut body = Body::at(start);
         let dt = 0.05;
-        body.tick(
-            dt,
-            &input.camera,
-            input.input_vector,
-            false,
-            &Floor,
-            &config,
-        );
+        body.tick(dt, &input.camera, input.input_vec, false, &Floor, &config);
         assert_eq!(body.pos(), start);
         assert_eq!(body.velocity, Vec3::ZERO);
 
-        body.tick(dt, &input.camera, input.input_vector, true, &Floor, &config);
+        body.tick(dt, &input.camera, input.input_vec, true, &Floor, &config);
         let expected = (config.jump_impulse + config.gravity) * (-dt).exp() - config.gravity;
         assert!((body.velocity.y - expected).abs() < 0.00001);
     }

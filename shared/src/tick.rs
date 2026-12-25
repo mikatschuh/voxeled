@@ -1,6 +1,5 @@
 use std::{
     collections::{HashMap, HashSet},
-    iter::once,
     sync::Arc,
     thread,
     time::{Duration, Instant},
@@ -60,38 +59,60 @@ impl Trajectory {
     }
 }
 
+pub struct InputSnapshot {
+    pub inputs: Vec<EntityInputUpdate>,
+}
+
+pub struct EntityInputUpdate {
+    pub id: usize,
+    pub input: PlayerInput,
+}
+
 pub struct TickHandle {
     pub updates_tx: rtrb::Producer<Update>,
     pub mesh_update_rx: MeshReceiver,
-    pub input_tx: mpsc::Sender<PlayerInput>,
+    pub input_tx: mpsc::Sender<InputSnapshot>,
     pub render_snapshot_rx: mpsc::Receiver<RenderSnapshot>,
 }
 
 pub struct FrameHandle {
     pub updates_rx: rtrb::Consumer<Update>,
     pub mesh_update_tx: MeshSender,
-    pub input_rx: mpsc::Receiver<PlayerInput>,
+    pub input_rx: mpsc::Receiver<InputSnapshot>,
     pub render_snapshot_tx: mpsc::Sender<RenderSnapshot>,
 }
 
 pub struct PlayerEntity {
-    pub inputs: PlayerInput,
+    pub input: PlayerInput,
     pub body: Body,
 }
 
 #[derive(Default)]
-struct OtherEntities {
-    last_id: usize,
+struct Entities {
+    next_id: usize,
     live: HashMap<usize, PlayerEntity>,
 }
 
 // Gameplay currently starts with only the local player.
 #[allow(dead_code)]
-impl OtherEntities {
+impl Entities {
     fn spawn(&mut self, entity: PlayerEntity) -> usize {
-        self.last_id = self.last_id.checked_add(1).expect("entity IDs exhausted");
-        self.live.insert(self.last_id, entity);
-        self.last_id
+        self.live.insert(self.next_id, entity);
+        self.next_id = self.next_id.checked_add(1).expect("entity IDs exhausted");
+        self.next_id
+    }
+
+    fn spawn_with_id(&mut self, id: usize, entity: PlayerEntity) -> Result<(), ()> {
+        #[allow(clippy::map_entry)]
+        if self.live.contains_key(&id) {
+            Err(())
+        } else {
+            self.live.insert(id, entity);
+            if id >= self.next_id {
+                self.next_id = id.checked_add(1).expect("entity IDs exhausted");
+            }
+            Ok(())
+        }
     }
 
     fn despawn(&mut self, id: usize) -> Option<PlayerEntity> {
@@ -124,8 +145,7 @@ pub struct TickThread {
 
     worker_pos: Arc<RwLock<Vec3>>,
 
-    player: PlayerEntity,
-    entities: OtherEntities,
+    entities: Entities,
 
     tick_count: usize,
     last_tps_print: usize,
@@ -169,6 +189,11 @@ impl TickThread {
             meshes: frame_handle.mesh_update_tx.clone(),
         })?;
 
+        let mut entities = Entities::default();
+        entities
+            .spawn_with_id(LOCAL_PLAYER_ID, player)
+            .expect("LOCAL_PLAYER_ID doesn't exist");
+
         let state = TickThread {
             pending_worker_config_update: None,
             generation: SphereGeneratorAllocations::default(config.max_chunks),
@@ -177,8 +202,7 @@ impl TickThread {
             retry_chunk: None,
             submitted_chunks: HashSet::with_capacity(10_000),
             collider: HashMap::<ChunkID, BitMap3D>::with_capacity(10_000),
-            player,
-            entities: OtherEntities::default(),
+            entities,
             solid_map: [
                 HashMap::with_capacity(10_000),
                 HashMap::with_capacity(10_000),
@@ -240,26 +264,37 @@ impl TickThread {
             self.collider.insert(chunk, *map);
         }
 
-        let jump = self.frame_handle.input_rx.pop().map_or_default(|latest| {
-            let jump = self.player.inputs.jump_seq != latest.jump_seq;
-            self.player.inputs = latest;
-            jump
-        });
-
-        let last_player_pos = (self.player.body.pos() / 32.).round();
-        let entities = once((LOCAL_PLAYER_ID, &mut self.player, jump))
-            .chain(
-                self.entities
+        let jumps = self
+            .frame_handle
+            .input_rx
+            .pop()
+            .map(|i| i.inputs)
+            .into_iter()
+            .flatten()
+            .filter_map(|EntityInputUpdate { id, input }| {
+                let entity = self
+                    .entities
                     .live
-                    .iter_mut()
-                    .map(|(&id, entity)| (id, entity, false)),
-            )
+                    .get_mut(&id)
+                    .expect("Only sends valid Entity-IDs");
+                let jump = entity.input.jump_seq != input.jump_seq;
+                entity.input = input;
+                jump.then_some(id)
+            })
+            .collect::<HashSet<usize>>();
+
+        let last_player_pos = (self.player().body.pos() / 32.).round();
+        let entities = self
+            .entities
+            .live
+            .iter_mut()
+            .map(|(&id, entity)| (id, entity, jumps.contains(&id)))
             .map(|(id, entity, jump)| {
-                let camera = &entity.inputs.camera;
+                let camera = &entity.input.camera;
                 let path = entity.body.tick(
                     interval.as_secs_f32(),
                     camera,
-                    entity.inputs.input_vector,
+                    entity.input.input_vec,
                     jump,
                     &self.collider,
                     &self.config.camera,
@@ -274,7 +309,7 @@ impl TickThread {
             })
             .collect();
 
-        *self.worker_pos.write() = self.player.body.pos();
+        *self.worker_pos.write() = self.player().body.pos();
         self.frame_handle
             .render_snapshot_tx
             .push_latest(RenderSnapshot {
@@ -314,7 +349,7 @@ impl TickThread {
             }
         }
 
-        let new_player_pos = (self.player.body.pos() / 32.).round();
+        let new_player_pos = (self.player().body.pos() / 32.).round();
         if self.tick_count == 0 || new_player_pos != last_player_pos {
             self.generation.restart(new_player_pos);
             self.chunks_left = self.config.max_chunks;
@@ -387,6 +422,14 @@ impl TickThread {
         }
         Ok(())
     }
+
+    #[inline]
+    fn player(&mut self) -> &mut PlayerEntity {
+        self.entities
+            .live
+            .get_mut(&LOCAL_PLAYER_ID)
+            .expect("Contains player")
+    }
 }
 
 pub fn tick_thread(
@@ -397,7 +440,7 @@ pub fn tick_thread(
     // frame thread interface
     let (updates_tx, updates_rx) = RingBuffer::new(16);
 
-    let (input_tx, input_rx) = mpsc::new::<PlayerInput>(1);
+    let (input_tx, input_rx) = mpsc::new::<InputSnapshot>(1);
     let (render_snapshot_tx, render_snapshot_rx) = mpsc::new::<RenderSnapshot>(1);
 
     let (mesh_update_tx, mesh_update_rx) =
@@ -459,14 +502,14 @@ mod tests {
             sensitivity: 1.,
         };
         let entity = |pos| PlayerEntity {
-            inputs: PlayerInput {
+            input: PlayerInput {
                 camera: CameraController::new(0., 0., false, &config),
-                input_vector: Vec3::ZERO,
+                input_vec: Vec3::ZERO,
                 jump_seq: 0,
             },
             body: Body::at(pos),
         };
-        let mut entities = OtherEntities::default();
+        let mut entities = Entities::default();
         let first = entities.spawn(entity(Vec3::X));
         let middle = entities.spawn(entity(Vec3::Y));
         let last = entities.spawn(entity(Vec3::Z));
