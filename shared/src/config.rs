@@ -9,7 +9,6 @@ pub struct TickConfig {
     pub task_cancelation_lod_threshold: Lod,
 
     pub total_generation_distance: f32,
-    pub max_chunks: usize,
 
     pub print_tps_per: Option<f64>,
     pub target_tps: f64,
@@ -24,6 +23,8 @@ pub struct TickConfig {
     pub chunk_queue_cap: usize,
     pub collider_queue_cap: usize,
     pub solid_map_queue_cap: usize,
+
+    pub generate_meshes: bool,
 }
 
 /// This are the parts of the configuration of the tick thread that can be changed live
@@ -33,7 +34,6 @@ pub struct ConfigUpdate {
     pub task_cancelation_lod_threshold: Lod,
 
     pub total_generation_distance: f32,
-    pub max_chunks: usize,
 
     pub print_tps_per: Option<f64>,
     pub target_tps: f64,
@@ -70,7 +70,6 @@ impl TickConfig {
             full_detail_distance,
             task_cancelation_lod_threshold,
             total_generation_distance,
-            max_chunks,
             print_tps_per,
             target_tps,
             camera,
@@ -80,7 +79,6 @@ impl TickConfig {
         self.task_cancelation_lod_threshold = task_cancelation_lod_threshold;
 
         self.total_generation_distance = total_generation_distance;
-        self.max_chunks = max_chunks;
         self.print_tps_per = print_tps_per;
         self.target_tps = target_tps;
         self.camera = camera;

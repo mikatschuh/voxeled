@@ -37,7 +37,7 @@ pub type MeshReceiver = MpscReceiver<(ChunkID, MeshUpload)>;
 pub type MeshSender = MpscSender<(ChunkID, MeshUpload)>;
 
 pub use chunk::{Chunk, ChunkID, Lod, VoxelType};
-pub use flood_fill::SphereGeneratorAllocations;
+pub use flood_fill::SphereFiller;
 pub use mesh::{Instance, MeshUpload, TextureID};
 pub use mpsc::{Receiver as MpscReceiver, Sender as MpscSender, new as mpsc_channel};
 pub use random::Noise;

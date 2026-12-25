@@ -16,7 +16,6 @@ pub struct Frustum {
     pub fov: f32,
     pub aspect_ratio: f32,
 
-    pub max_chunks: usize,
     pub max_distance: f32,
     pub full_detail_range: f32,
 }
@@ -31,13 +30,13 @@ pub struct FrustumAllocations {
 }
 
 impl FrustumAllocations {
-    pub fn default(max_chunks: usize) -> Self {
+    pub fn default(capacity: usize) -> Self {
         Self {
-            chunks: Vec::with_capacity(max_chunks),
-            ready_chunks: Vec::with_capacity(max_chunks),
-            already_queued: HashSet::with_capacity(max_chunks * 2),
-            candidates: VecDeque::with_capacity(max_chunks * 2),
-            next_lod_candidates: VecDeque::with_capacity(max_chunks * 2),
+            chunks: Vec::with_capacity(capacity),
+            ready_chunks: Vec::with_capacity(capacity),
+            already_queued: HashSet::with_capacity(capacity * 2),
+            candidates: VecDeque::with_capacity(capacity * 2),
+            next_lod_candidates: VecDeque::with_capacity(capacity * 2),
         }
     }
 }
@@ -48,10 +47,6 @@ impl Frustum {
         buffers: &'a mut FrustumAllocations,
         ready_meshes: &HashMap<ChunkID, impl Any>,
     ) -> &'a [ChunkID] {
-        if self.max_chunks == 0 {
-            return &[];
-        }
-
         let forward = if self.direction.length_squared() > 0.0 {
             self.direction.normalize()
         } else {
@@ -108,9 +103,6 @@ impl Frustum {
         while let Some(chunk) = buffers.candidates.pop_front() {
             if in_frustum(chunk) {
                 buffers.chunks.push(chunk);
-                if buffers.chunks.len() >= self.max_chunks {
-                    break;
-                }
 
                 for neighbor in chunk_neighbors(chunk) {
                     if buffers.already_queued.insert(neighbor) {

@@ -307,7 +307,7 @@ impl<'a> Gpu<'a> {
 
             mesh_map: HashMap::with_capacity(10_000),
             vram_cache: GPUSlotAllocator::new(32 * 32 * 4, 100_000),
-            frustum_allocs: voxine::frustum::FrustumAllocations::default(config.max_chunks),
+            frustum_allocs: voxine::frustum::FrustumAllocations::default(10_000),
 
             sprite_pipeline,
             sprite_instances: sprite::Instance::buffer(&device, 1),

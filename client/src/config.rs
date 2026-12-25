@@ -61,7 +61,6 @@ pub struct Config {
     pub full_detail_generation_distance: f32,
     pub task_cancelation_lod_threshold: voxine::Lod,
     pub render_distance: f32,
-    pub max_chunks: usize,
 
     pub print_tps_per: Option<f64>,
     pub target_tps: f64,
@@ -110,7 +109,6 @@ pub struct LiveConfig {
     pub full_detail_generation_distance: f32,
     pub task_cancelation_lod_threshold: voxine::Lod,
     pub render_distance: f32,
-    pub max_chunks: usize,
 
     pub print_tps_per: Option<f64>,
     pub target_tps: f64,
@@ -157,8 +155,6 @@ impl ConfigFile {
             task_cancelation_lod_threshold: self.task_cancelation_lod_threshold,
 
             render_distance: self.render_distance,
-
-            max_chunks: self.max_chunks,
 
             print_tps_per: if self.print_tps {
                 match self.print_tps_per {
@@ -225,7 +221,6 @@ impl From<&Config> for LiveConfig {
             full_detail_generation_distance: value.full_detail_generation_distance,
             task_cancelation_lod_threshold: value.task_cancelation_lod_threshold,
             render_distance: value.render_distance,
-            max_chunks: value.max_chunks,
 
             print_tps_per: value.print_tps_per,
             target_tps: value.target_tps,
@@ -246,7 +241,6 @@ impl From<&Config> for TickConfig {
             full_detail_distance: value.full_detail_generation_distance / 32.,
             task_cancelation_lod_threshold: value.task_cancelation_lod_threshold,
             total_generation_distance: value.render_distance / 32.,
-            max_chunks: value.max_chunks,
 
             print_tps_per: value.print_tps_per,
             target_tps: value.target_tps,
@@ -261,6 +255,8 @@ impl From<&Config> for TickConfig {
             chunk_queue_cap: value.chunk_queue_cap,
             collider_queue_cap: value.collider_queue_cap,
             solid_map_queue_cap: value.solid_map_queue_cap,
+
+            generate_meshes: true,
         }
     }
 }
@@ -271,7 +267,6 @@ impl From<&LiveConfig> for voxine::config::ConfigUpdate {
             full_detail_distance: value.full_detail_generation_distance / 32.,
             task_cancelation_lod_threshold: value.task_cancelation_lod_threshold,
             total_generation_distance: value.render_distance / 32.,
-            max_chunks: value.max_chunks,
             print_tps_per: value.print_tps_per,
             target_tps: value.target_tps,
             camera: value.camera.clone(),
@@ -286,7 +281,6 @@ impl Config {
             full_detail_generation_distance,
             task_cancelation_lod_threshold,
             render_distance,
-            max_chunks,
             print_tps_per,
             target_tps,
             camera,
@@ -301,7 +295,6 @@ impl Config {
         self.full_detail_generation_distance = full_detail_generation_distance;
         self.task_cancelation_lod_threshold = task_cancelation_lod_threshold;
         self.render_distance = render_distance;
-        self.max_chunks = max_chunks;
         self.print_tps_per = print_tps_per;
         self.target_tps = target_tps;
         self.camera = camera;

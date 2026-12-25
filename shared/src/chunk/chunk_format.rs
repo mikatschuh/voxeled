@@ -3,7 +3,6 @@ use std::{collections::HashMap, mem};
 use glam::UVec3;
 
 use crate::{
-    VoxelTypes,
     bitvec::PackedVec32,
     chunk::{CHUNK_VOLUME, VoxelType, coords_to_1d_index},
 };
@@ -32,15 +31,15 @@ pub struct PaletteData {
 }
 
 impl Chunk {
-    pub fn from_air() -> Self {
+    pub fn fill(voxel_type: VoxelType) -> Self {
         Chunk {
             count_of_change: 0,
             palette_data: Some(PaletteData {
                 palette_index_size: 0,
-                type_to_id: HashMap::from([(VoxelTypes::Air as VoxelType, 0 as PaletteID)]),
+                type_to_id: HashMap::from([(voxel_type, 0 as PaletteID)]),
                 free_list: vec![],
                 max_palette_size: 1,
-                palette: vec![VoxelTypes::Air as VoxelType],
+                palette: vec![voxel_type],
                 palette_rc: vec![CHUNK_VOLUME as u16],
             }),
             dense_data: None,

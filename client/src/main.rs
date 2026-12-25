@@ -13,7 +13,7 @@ use crate::{
 };
 use voxine::{
     ComposableGenerator, DeltaTime, EntityInputUpdate, Gen3D, InputSnapshot, LOCAL_PLAYER_ID,
-    Noise, PlayerEntity, RenderSnapshot,
+    Noise, RenderSnapshot,
     camera::{CameraController, PlayerInput},
     config::TickConfig,
     frustum::Frustum,
@@ -80,25 +80,15 @@ impl EventHandler<'static> for FrameThread<'static> {
 
             tick_handle: voxine::tick_thread(
                 TickConfig::from(&config),
-                PlayerEntity {
-                    input: PlayerInput {
+                Some((
+                    PlayerInput {
                         camera,
                         input_vec: Vec3::ZERO,
                         jump_seq,
                     },
-                    body: Body::at(pos),
-                },
+                    Body::at(pos),
+                )),
                 ComposableGenerator::dirt(seed >> 31)
-                    /* * ComposableGenerator::gen_2d(
-                        voxine::Gen2D {
-                            invert: true,
-                            noise: Noise::new((seed ^ 0x19_af_2b_7c_e8_9a_7d_d3) as u32),
-                            octaves: 13,
-                            base_height: -1.,
-                            scale: DVec3::new(10_000., 15., 10_000.),
-                        },
-                        voxine::VoxelTypes::Air,
-                    )*/
                     * ComposableGenerator::gen_3d(
                         Gen3D {
                             noise: Noise::new(seed as u32),
@@ -107,16 +97,17 @@ impl EventHandler<'static> for FrameThread<'static> {
                             predicate: Box::new(|x: f64| x * (1. - (-x / 0.3).exp()) < 0.6),
                         },
                         voxine::VoxelTypes::Air,
-                    ), /* * ComposableGenerator::gen_2d(
+                    ), /*
+                       * ComposableGenerator::gen_2d(
                            voxine::Gen2D {
-                               invert: false,
+                               invert: true,
                                noise: Noise::new((seed ^ 0x19_af_2b_7c_e8_9a_7d_d3) as u32),
                                octaves: 13,
                                base_height: -1000.,
                                scale: DVec3::new(10_000., 15., 10_000.),
                            },
-                           voxine::VoxelTypes::Stone,
-                       ) * ComposableGenerator::gen_3d(
+                           voxine::VoxelTypes::Air,
+                       ), * ComposableGenerator::gen_3d(
                               Gen3D {
                                   noise: Noise::new(seed as u32),
                                   octaves: 3,
@@ -248,16 +239,15 @@ impl EventHandler<'static> for FrameThread<'static> {
             direction: camera.dir(),
             fov: self.config.fov,
             aspect_ratio: window.aspect_ratio,
-            max_chunks: self.config.max_chunks,
             max_distance: self.config.render_distance / 32.,
             full_detail_range: self.config.full_detail_distance / 32.,
         };
 
-        if self.change_mesh {
-            self.gpu.update_mesh(
-                &mut self.tick_handle.mesh_update_rx,
-                self.config.gpu_mesh_upload_time,
-            );
+        if let Some(mesh_update_rx) = &mut self.tick_handle.mesh_update_rx
+            && self.change_mesh
+        {
+            self.gpu
+                .update_mesh(mesh_update_rx, self.config.gpu_mesh_upload_time);
         }
 
         self.gpu.draw(frustum, &self.sprites, control_flow);

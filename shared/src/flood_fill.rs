@@ -4,37 +4,34 @@ use glam::{IVec3, Vec3};
 
 use crate::{ChunkID, chunk::lod_at_dst};
 
-pub struct SphereGeneratorAllocations {
+pub struct SphereFiller {
     pub touched: HashSet<ChunkID>,
     pub candidates: VecDeque<ChunkID>,
     pub next_lod_candidates: VecDeque<ChunkID>,
 }
 
-impl SphereGeneratorAllocations {
-    pub fn default(max_chunks: usize) -> Self {
-        Self {
-            touched: HashSet::with_capacity(max_chunks * 2),
-            candidates: VecDeque::with_capacity(max_chunks * 2),
-            next_lod_candidates: VecDeque::with_capacity(max_chunks * 2),
-        }
+impl SphereFiller {
+    pub fn new(center: Vec3, capacity: usize) -> Self {
+        let mut sphere_filler = Self {
+            touched: HashSet::with_capacity(capacity),
+            candidates: VecDeque::with_capacity(capacity),
+            next_lod_candidates: VecDeque::with_capacity(capacity),
+        };
+        sphere_filler.restart(center);
+        sphere_filler
     }
-}
 
-impl SphereGeneratorAllocations {
     pub fn flood_fill(
         &mut self,
         center: Vec3,
         lowest_lod_dst: f32,
         radius: f32,
-        max_chunks: usize,
         mut out: impl FnMut(ChunkID),
     ) {
         self.restart(center);
-        let mut remaining = max_chunks;
-        while remaining > 0 && !self.candidates.is_empty() {
+        while !self.candidates.is_empty() {
             if let Some(chunk) = self.advance(center, lowest_lod_dst, radius) {
                 out(chunk);
-                remaining -= 1;
             }
         }
     }
@@ -44,8 +41,8 @@ impl SphereGeneratorAllocations {
         self.candidates.clear();
         self.next_lod_candidates.clear();
 
-        let base_chunk = ChunkID::from_pos(center, 0);
-        self.candidates.push_back(base_chunk);
+        let chunk = ChunkID::from_pos(center, 0);
+        self.candidates.push_back(chunk);
     }
 
     /// Examine exactly one candidate, including candidates outside the radius.
