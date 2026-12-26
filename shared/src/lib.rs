@@ -29,6 +29,14 @@ pub fn block(v: Vec3) -> IVec3 {
     v.floor().as_ivec3()
 }
 
+pub fn chunk(block: IVec3) -> IVec3 {
+    IVec3::from_array(
+        block
+            .to_array()
+            .map(|v| v.div_euclid(chunk::CHUNK_SIZE as i32)),
+    )
+}
+
 pub fn block_axis(n: f32) -> i32 {
     n.floor() as i32
 }

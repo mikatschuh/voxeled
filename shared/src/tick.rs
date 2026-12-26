@@ -17,7 +17,7 @@ use crate::{
     mesh::MeshUpload,
     meshing::{BitMap2D, BitMap3D},
     mpsc,
-    physics::{Body, Trajectory},
+    physics::{Aabb, Body, Trajectory, VoxelCollider},
     worker::{self, Context, Task},
     worker_pool::Threadpool,
     worker_spsc::WorkerSPMC,
@@ -130,6 +130,7 @@ pub struct TickThread {
     worker_tx: WorkerSPMC,
 
     retry_chunk: Option<ChunkID>,
+    players_left_to_spawn: usize,
 
     submitted_chunks: HashSet<ChunkID>,
     chunks: HashMap<ChunkID, Chunk>,
@@ -183,6 +184,7 @@ impl TickThread {
             pending_worker_config_update: None,
             chunks: HashMap::with_capacity(10_000),
             retry_chunk: None,
+            players_left_to_spawn: 0,
             submitted_chunks: HashSet::with_capacity(10_000),
             collider: HashMap::<IVec3, BitMap3D>::with_capacity(10_000),
             entities: Entities::default(),
@@ -221,16 +223,8 @@ impl TickThread {
             use Update::*;
             match update {
                 SpawnPlayer => {
-                    let body = Body::at(self.config.player_starting_pos);
-                    self.entities.spawn(PlayerEntity {
-                        input: PlayerInput {
-                            camera: PlayerCamera::new(0.0, 0.0, true, &self.config.camera),
-                            input_vec: Vec3::ZERO,
-                            jump_seq: 0,
-                        },
-                        filler: SphereFiller::new(chunk_rounded(&body), 10_000),
-                        body,
-                    });
+                    self.players_left_to_spawn += 1;
+                    thread::sleep(Duration::from_secs_f32(1.0));
                 }
                 ConfigUpdate(update) => {
                     let new_worker_config = WorkerConfig::from(&update);
@@ -256,6 +250,7 @@ impl TickThread {
             };
             self.collider.insert(chunk, *map);
         }
+        self.try_spawning_players();
 
         // Collect input from FrameHandle
         let jumps = self
@@ -378,22 +373,14 @@ impl TickThread {
                 continue;
             };
 
-            if !self.submitted_chunks.contains(&chunk) {
-                let neighbors = chunk_neighbors(chunk);
-                let task = Task::GenerateChunk {
-                    chunk,
-                    neighbors: Box::new(std::array::from_fn(|axis| {
-                        self.solid_map[axis]
-                            .get(&neighbors[axis])
-                            .copied()
-                            .unwrap_or_default()
-                    })),
-                };
-                if !self.worker_tx.try_submit_task(chunk, task) {
-                    self.retry_chunk = Some(chunk);
-                    break;
-                }
-                self.submitted_chunks.insert(chunk);
+            if !submit_chunk(
+                chunk,
+                &mut self.submitted_chunks,
+                &self.solid_map,
+                &mut self.worker_tx,
+            ) {
+                self.retry_chunk = Some(chunk);
+                break;
             }
         }
 
@@ -422,6 +409,104 @@ impl TickThread {
             thread::sleep(remaining - remaining / 5);
         }
         Ok(())
+    }
+
+    fn try_spawning_players(&mut self) {
+        if self.players_left_to_spawn == 0 {
+            return;
+        }
+        let pos = match spawn_position(self.config.player_starting_pos, &self.collider) {
+            Ok(pos) => pos,
+            Err(missing) => {
+                // Before the first spawn there is no player flood fill to load terrain.
+                submit_chunk(
+                    ChunkID::new(0, missing),
+                    &mut self.submitted_chunks,
+                    &self.solid_map,
+                    &mut self.worker_tx,
+                );
+                return;
+            }
+        };
+        while self.players_left_to_spawn > 0 {
+            let body = Body::at(pos);
+            self.entities.spawn(PlayerEntity {
+                input: PlayerInput {
+                    camera: PlayerCamera::new(0.0, 0.0, true, &self.config.camera),
+                    input_vec: Vec3::ZERO,
+                    jump_seq: 0,
+                },
+                filler: SphereFiller::new(chunk_rounded(&body), 10_000),
+                body,
+            });
+            self.players_left_to_spawn -= 1;
+        }
+    }
+}
+
+fn submit_chunk(
+    chunk: ChunkID,
+    submitted: &mut HashSet<ChunkID>,
+    solid_map: &[HashMap<ChunkID, BitMap2D>; 6],
+    worker_tx: &mut WorkerSPMC,
+) -> bool {
+    if submitted.contains(&chunk) {
+        return true;
+    }
+    let neighbors = chunk_neighbors(chunk);
+    let task = Task::GenerateChunk {
+        chunk,
+        neighbors: Box::new(std::array::from_fn(|axis| {
+            solid_map[axis]
+                .get(&neighbors[axis])
+                .copied()
+                .unwrap_or_default()
+        })),
+    };
+    if !worker_tx.try_submit_task(chunk, task) {
+        return false;
+    }
+    submitted.insert(chunk);
+    true
+}
+
+// Return the first missing chunk so an unloaded boundary never becomes a floor.
+fn spawn_position(start: Vec3, collider: &HashMap<IVec3, BitMap3D>) -> Result<Vec3, IVec3> {
+    let collides = |(min, max): (IVec3, IVec3)| {
+        let lo = crate::chunk(min);
+        let hi = crate::chunk(max);
+        for x in lo.x..=hi.x {
+            for y in lo.y..=hi.y {
+                for z in lo.z..=hi.z {
+                    let chunk = IVec3::new(x, y, z);
+                    if !collider.contains_key(&chunk) {
+                        return Err(chunk);
+                    }
+                }
+            }
+        }
+        Ok(collider.volume_collides((min, max)))
+    };
+
+    let mut player = Aabb::player(start);
+    if collides(player.blocks())? {
+        player.move_y(player.min.y.ceil() - player.min.y);
+        while collides(player.blocks())? {
+            player.move_y(1.0);
+        }
+        // The last blocking layer is directly beneath the feet.
+        return Ok(player.player_pos());
+    }
+
+    // A clear start can be just under a ceiling. Only probe below the feet.
+    let (mut min, mut max) = player.blocks();
+    loop {
+        min.y -= 1;
+        max.y = min.y;
+        if collides((min, max))? {
+            player.move_y((min.y + 1) as f32 - player.min.y);
+            return Ok(player.player_pos());
+        }
     }
 }
 
@@ -505,6 +590,40 @@ mod tests {
             },
             body,
         }
+    }
+
+    #[test]
+    fn spawn_waits_for_headroom_then_rests_on_the_surface() {
+        let start = Vec3::new(0.5, 29.7, 0.5);
+        let mut collider = HashMap::from([(IVec3::ZERO, [[u32::MAX; 32]; 32])]);
+        assert_eq!(spawn_position(start, &collider), Err(IVec3::Y));
+        collider.insert(IVec3::Y, [[0; 32]; 32]);
+        let pos = spawn_position(start, &collider).unwrap();
+        assert_eq!(Aabb::player(pos).min, Vec3::Y * 32.);
+        assert_eq!(spawn_position(start + Vec3::Y * 12., &collider), Ok(pos));
+    }
+
+    #[test]
+    fn clear_spawn_stays_under_a_low_ceiling() {
+        let mut blocks = [[0; 32]; 32];
+        blocks[0][0] = u32::MAX;
+        blocks[0][4] = u32::MAX;
+        let collider = HashMap::from([(IVec3::ZERO, blocks)]);
+        let start = Vec3::new(0.5, 3.45, 0.5);
+        let pos = spawn_position(start, &collider).unwrap();
+        assert_eq!(Aabb::player(pos).min.y, 1.);
+    }
+
+    #[test]
+    fn spawn_checks_both_sides_of_a_chunk_edge_when_descending() {
+        let start = Vec3::new(0., 8., 0.5);
+        let mut collider = HashMap::from([(IVec3::ZERO, [[0; 32]; 32])]);
+        assert_eq!(spawn_position(start, &collider), Err(IVec3::NEG_X));
+        let mut neighbor = [[0; 32]; 32];
+        neighbor[31][2] = 1 << 31;
+        collider.insert(IVec3::NEG_X, neighbor);
+        let pos = spawn_position(start, &collider).unwrap();
+        assert_eq!(pos, Vec3::new(0., 5.375, 0.5));
     }
 
     #[test]

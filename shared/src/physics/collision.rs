@@ -29,11 +29,11 @@ pub trait VoxelCollider {
 impl VoxelCollider for HashMap<IVec3, BitMap3D> {
     fn solid_at(&self, pos: IVec3) -> bool {
         let chunk_size = CHUNK_SIZE as i32;
-        let coords = pos.to_array();
-        let chunk_pos = IVec3::from_array(coords.map(|axis| axis.div_euclid(chunk_size)));
-        let [x, y, z] = coords.map(|axis| axis.rem_euclid(chunk_size) as usize);
+        let [x, y, z] = pos
+            .to_array()
+            .map(|axis| axis.rem_euclid(chunk_size) as usize);
 
-        self.get(&chunk_pos)
+        self.get(&crate::chunk(pos))
             .is_none_or(|bitmap| bitmap[x][y] & (1_u32 << (31 - z)) != 0)
     }
 }

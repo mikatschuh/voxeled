@@ -34,5 +34,5 @@ Add tests only when they provide a useful signal, such as catching a plausible r
 
 ## Style Guidelines 
 
-Try to not overuse internal state and abstraction, only use abstraction when it is inherent to the problem. 
+Try to not overuse state and abstraction, only use abstraction when it is inherent to the problem and minimize state if possible.
 For example when having a component like the `CameraController`, hand configuration to it per function call, it shouldn't own any itself.

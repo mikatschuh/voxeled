@@ -1,7 +1,5 @@
 use glam::{DVec3, IVec3, Vec3};
 
-use crate::block;
-
 use super::collision::EPSILON;
 
 pub const PIXEL_PLAYER_HEIGHT: f32 = 46.;
@@ -29,7 +27,7 @@ impl Aabb {
         Self::player_at(pos.as_dvec3())
     }
 
-    pub(super) fn player_at(pos: DVec3) -> Self {
+    pub fn player_at(pos: DVec3) -> Self {
         let min_extends = PLAYER_MIN_EXTENTS.as_dvec3();
         let max_extends = PLAYER_MAX_EXTENTS.as_dvec3();
         let mut min = (pos - min_extends).as_vec3();
@@ -75,7 +73,10 @@ impl Aabb {
         self.max.z += delta;
     }
 
-    pub(super) fn blocks(&self) -> (IVec3, IVec3) {
-        (block(self.min), self.max.ceil().as_ivec3() - IVec3::ONE)
+    pub fn blocks(&self) -> (IVec3, IVec3) {
+        (
+            self.min.floor().as_ivec3(),
+            self.max.ceil().as_ivec3() - IVec3::ONE,
+        )
     }
 }
