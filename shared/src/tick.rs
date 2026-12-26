@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     thread,
     time::{Duration, Instant},
 };
@@ -77,7 +77,7 @@ pub struct TickHandle {
     pub render_snapshot_rx: mpsc::Receiver<RenderSnapshot>,
 }
 
-pub struct FrameHandle {
+pub struct TickOwner {
     pub updates_rx: rtrb::Consumer<Update>,
     pub mesh_update_tx: Option<MeshSender>,
     pub input_rx: mpsc::Receiver<InputSnapshot>,
@@ -88,6 +88,7 @@ pub struct PlayerEntity {
     pub input: PlayerInput,
     pub body: Body,
     pub filler: SphereFiller,
+    retry_chunk: Option<ChunkID>,
 }
 
 fn chunk_rounded(body: &Body) -> Vec3 {
@@ -119,17 +120,81 @@ impl Entities {
     fn despawn(&mut self, id: usize) -> Option<PlayerEntity> {
         self.live.remove(&id)
     }
+
+    /// Generates chunk generation tasks by fairly distributing time to every players filler.
+    /// # Returns
+    /// - `true` when everyone was able to add all of their tasks
+    /// - When there are no players it always returns `false`
+    fn generate_chunks(
+        &mut self,
+        last_positions: &HashMap<usize, Vec3>,
+        starting_player: &mut usize,
+        full_detail_distance: f32,
+        generation_distance: f32,
+        mut has_time: impl FnMut() -> bool,
+        mut submit: impl FnMut(ChunkID) -> bool,
+    ) -> bool {
+        let mut fillers = self
+            .live
+            .iter_mut()
+            .filter_map(|(&id, player)| {
+                let center = chunk_rounded(&player.body);
+                if last_positions.get(&id) != Some(&center) {
+                    player.filler.restart(center);
+                    player.retry_chunk = None;
+                }
+                (player.retry_chunk.is_some() || !player.filler.candidates.is_empty())
+                    .then_some((id, center, player))
+            })
+            .collect::<VecDeque<_>>();
+
+        // Resume by player ID even if the active set changed between ticks.
+        if let Some(index) = fillers.iter().position(|(id, ..)| id == starting_player) {
+            fillers.rotate_left(index);
+        }
+
+        let mut first_blocked = None;
+        while let Some((id, center, player)) = fillers.pop_front() {
+            if !has_time() {
+                *starting_player = id;
+                return false;
+            }
+            let chunk = player.retry_chunk.take().or_else(|| {
+                player
+                    .filler
+                    .advance(center, full_detail_distance, generation_distance)
+            });
+            if let Some(chunk) = chunk
+                && !submit(chunk)
+            {
+                // Leave this player out until next tick. Other workers may have room.
+                player.retry_chunk = Some(chunk);
+                first_blocked.get_or_insert(id);
+                continue;
+            }
+            if !player.filler.candidates.is_empty() {
+                fillers.push_back((id, center, player));
+            }
+        }
+
+        if let Some(id) = first_blocked {
+            *starting_player = id;
+            return false;
+        }
+        true
+    }
 }
 
 pub struct TickThread {
-    frame_handle: FrameHandle,
+    owner: TickOwner,
     config: TickConfig,
     pending_worker_config_update: Option<WorkerConfig>,
 
     _threadpool: Threadpool<Context>,
     worker_tx: WorkerSPMC,
 
-    retry_chunk: Option<ChunkID>,
+    starting_player: usize,
+    initial_chunk_generation: bool,
     players_left_to_spawn: usize,
 
     submitted_chunks: HashSet<ChunkID>,
@@ -153,7 +218,7 @@ impl TickThread {
     fn new(
         config: TickConfig,
         world_generator: ComposableGenerator,
-        frame_handle: FrameHandle,
+        frame_handle: TickOwner,
     ) -> Result<TickThread, io::Error> {
         let mut worker_tx = WorkerSPMC::new();
 
@@ -183,7 +248,8 @@ impl TickThread {
         let state = TickThread {
             pending_worker_config_update: None,
             chunks: HashMap::with_capacity(10_000),
-            retry_chunk: None,
+            initial_chunk_generation: true,
+            starting_player: LOCAL_PLAYER_ID,
             players_left_to_spawn: 0,
             submitted_chunks: HashSet::with_capacity(10_000),
             collider: HashMap::<IVec3, BitMap3D>::with_capacity(10_000),
@@ -199,7 +265,7 @@ impl TickThread {
             tick_count: 0,
             last_tps_print: 0,
             time_window: Instant::now(),
-            frame_handle,
+            owner: frame_handle,
             chunk_rx,
             collider_rx,
             _threadpool,
@@ -216,16 +282,13 @@ impl TickThread {
         let tick_start = Instant::now();
 
         // update configs
-        for _ in 0..self.frame_handle.updates_rx.slots() {
-            let Ok(update) = self.frame_handle.updates_rx.pop() else {
+        for _ in 0..self.owner.updates_rx.slots() {
+            let Ok(update) = self.owner.updates_rx.pop() else {
                 break;
             };
             use Update::*;
             match update {
-                SpawnPlayer => {
-                    self.players_left_to_spawn += 1;
-                    thread::sleep(Duration::from_secs_f32(1.0));
-                }
+                SpawnPlayer => self.players_left_to_spawn += 1,
                 ConfigUpdate(update) => {
                     let new_worker_config = WorkerConfig::from(&update);
                     if new_worker_config != WorkerConfig::from(&self.config) {
@@ -235,6 +298,12 @@ impl TickThread {
                 }
                 ShutDown => return Err(()),
             }
+        }
+
+        if let Some(update) = &self.pending_worker_config_update
+            && self.worker_tx.try_submit_config(update).is_ok()
+        {
+            self.pending_worker_config_update = None;
         }
 
         let interval = tick_interval(self.config.target_tps);
@@ -252,69 +321,65 @@ impl TickThread {
         }
         self.try_spawning_players();
 
-        // Collect input from FrameHandle
-        let jumps = self
-            .frame_handle
-            .input_rx
-            .pop()
-            .map(|i| i.inputs)
-            .into_iter()
-            .flatten()
-            .filter_map(|EntityInputUpdate { id, input }| {
-                let entity = self
-                    .entities
-                    .live
-                    .get_mut(&id)
-                    .expect("Only sends valid Entity-IDs");
-                let jump = entity.input.jump_seq != input.jump_seq;
-                entity.input = input;
-                jump.then_some(id)
-            })
-            .collect::<HashSet<usize>>();
-
         let last_player_positions = self
             .entities
             .live
             .iter()
             .map(|(&id, p)| (id, chunk_rounded(&p.body)))
             .collect::<HashMap<usize, Vec3>>();
-        let entities = self
-            .entities
-            .live
-            .iter_mut()
-            .map(|(&id, entity)| (id, entity, jumps.contains(&id)))
-            .map(|(id, entity, jump)| {
-                let camera = &entity.input.camera;
-                let path = entity.body.tick(
-                    interval.as_secs_f32(),
-                    camera,
-                    entity.input.input_vec,
-                    jump,
-                    &self.collider,
-                    &self.config.camera,
-                );
-                EntityUpdate {
-                    id,
-                    path,
-                    facing: camera.horizontal_dir(),
-                    look: camera.dir(),
-                    up: camera.up(),
-                }
-            })
-            .collect();
 
-        self.frame_handle
-            .render_snapshot_tx
-            .push_latest(RenderSnapshot {
+        // Tick entities and submit RenderSnapshot
+        if !self.initial_chunk_generation {
+            // Collect input from FrameHandle
+            let jumping_entities = self
+                .owner
+                .input_rx
+                .pop()
+                .map(|i| i.inputs)
+                .into_iter()
+                .flatten()
+                .filter_map(|EntityInputUpdate { id, input }| {
+                    let entity = self
+                        .entities
+                        .live
+                        .get_mut(&id)
+                        .expect("Only sends valid Entity-IDs");
+                    let jump = entity.input.jump_seq != input.jump_seq;
+                    entity.input = input;
+                    jump.then_some(id)
+                })
+                .collect::<HashSet<usize>>();
+
+            let entities = self
+                .entities
+                .live
+                .iter_mut()
+                .map(|(&id, entity)| (id, entity, jumping_entities.contains(&id)))
+                .map(|(id, entity, jump)| {
+                    let camera = &entity.input.camera;
+                    let path = entity.body.tick(
+                        interval.as_secs_f32(),
+                        camera,
+                        entity.input.input_vec,
+                        jump,
+                        &self.collider,
+                        &self.config.camera,
+                    );
+                    EntityUpdate {
+                        id,
+                        path,
+                        facing: camera.horizontal_dir(),
+                        look: camera.dir(),
+                        up: camera.up(),
+                    }
+                })
+                .collect();
+
+            self.owner.render_snapshot_tx.push_latest(RenderSnapshot {
                 published: Instant::now(),
                 interval,
                 entities,
             });
-
-        if let Some(update) = &self.pending_worker_config_update
-            && self.worker_tx.try_submit_config(update).is_ok()
-        {
-            self.pending_worker_config_update = None;
         }
 
         // Give each output queue a turn before revisiting any of them.
@@ -338,51 +403,25 @@ impl TickThread {
             }
         }
 
-        // Reset filler if player moved
-        let mut fillers = self
-            .entities
-            .live
-            .iter_mut()
-            .map(|(id, player)| {
-                let new_player_pos = chunk_rounded(&player.body);
-                if Some(&new_player_pos) != last_player_positions.get(id) {
-                    player.filler.restart(new_player_pos);
-                    self.retry_chunk = None;
-                }
-                (new_player_pos, &mut player.filler)
-            })
-            .collect::<Vec<_>>();
-
-        // Resume the flood fill next tick, including any full worker queue.
-        for i in (0..fillers.len()).cycle() {
-            let filler = &mut fillers[i];
-            if tick_start.elapsed() >= interval - interval / 4 {
-                break;
-            }
-            let chunk = if let Some(chunk) = self.retry_chunk.take() {
-                chunk
-            } else if filler.1.candidates.is_empty() {
-                break;
-            } else if let Some(chunk) = filler.1.advance(
-                filler.0,
-                self.config.full_detail_distance,
-                self.config.total_generation_distance,
-            ) {
-                chunk
-            } else {
-                continue;
-            };
-
-            if !submit_chunk(
-                chunk,
-                &mut self.submitted_chunks,
-                &self.solid_map,
-                &mut self.worker_tx,
-            ) {
-                self.retry_chunk = Some(chunk);
-                break;
-            }
-        }
+        let generation_budget = interval - interval / 4;
+        let finished = self.entities.generate_chunks(
+            &last_player_positions,
+            &mut self.starting_player,
+            self.config.full_detail_distance,
+            self.config.total_generation_distance,
+            || tick_start.elapsed() < generation_budget,
+            |chunk| {
+                submit_chunk(
+                    chunk,
+                    &mut self.submitted_chunks,
+                    &self.solid_map,
+                    &mut self.worker_tx,
+                )
+            },
+        );
+        // Nice hack: This works because the workers submit their solid maps after submitting their meshes
+        self.initial_chunk_generation &= !(finished && !self.entities.live.is_empty())
+            || self.solid_map[0].len() != self.submitted_chunks.len();
 
         // tick measurement
         self.tick_count += 1;
@@ -437,6 +476,7 @@ impl TickThread {
                     jump_seq: 0,
                 },
                 filler: SphereFiller::new(chunk_rounded(&body), 10_000),
+                retry_chunk: None,
                 body,
             });
             self.players_left_to_spawn -= 1;
@@ -527,7 +567,7 @@ pub fn tick_thread(
         (None, None)
     };
 
-    let frame_handle = FrameHandle {
+    let frame_handle = TickOwner {
         updates_rx,
         mesh_update_tx,
         input_rx,
@@ -583,6 +623,7 @@ mod tests {
         let body = Body::at(pos);
         PlayerEntity {
             filler: SphereFiller::new(chunk_rounded(&body), 10_000),
+            retry_chunk: None,
             input: PlayerInput {
                 camera: PlayerCamera::new(0., 0., false, &config),
                 input_vec: Vec3::ZERO,
@@ -634,6 +675,64 @@ mod tests {
             player.filler.advance(center, 4., 8.),
             Some(ChunkID::from_pos(center, 0))
         );
+    }
+
+    #[test]
+    fn generation_resumes_with_the_next_player_after_a_short_tick() {
+        let mut entities = Entities::default();
+        let centers = [Vec3::ZERO, Vec3::X * 10., Vec3::Z * 10.];
+        let mut positions = HashMap::new();
+        for center in centers {
+            positions.insert(entities.spawn(test_player(center * 32.)), center);
+        }
+        let mut start = 1;
+        let mut chunks = HashSet::new();
+        for _ in 0..3 {
+            let mut turn = true;
+            assert!(!entities.generate_chunks(
+                &positions,
+                &mut start,
+                4.,
+                8.,
+                || std::mem::take(&mut turn),
+                |chunk| {
+                    chunks.insert(chunk);
+                    true
+                }
+            ));
+        }
+        assert_eq!(start, 1);
+        assert_eq!(
+            chunks,
+            centers.map(|center| ChunkID::from_pos(center, 0)).into()
+        );
+    }
+
+    #[test]
+    fn blocked_final_retry_survives_another_players_restart() {
+        let mut entities = Entities::default();
+        let mut player = test_player(Vec3::ZERO);
+        player.filler.candidates.clear();
+        let retry = ChunkID::from_pos(Vec3::X, 0);
+        player.retry_chunk = Some(retry);
+        let mut start = entities.spawn(player);
+        entities.spawn(test_player(Vec3::Z * 320.));
+        let positions = HashMap::from([(start, Vec3::ZERO)]);
+        let mut attempts = Vec::new();
+        assert!(!entities.generate_chunks(
+            &positions,
+            &mut start,
+            4.,
+            1.,
+            || true,
+            |chunk| {
+                attempts.push(chunk);
+                chunk != retry
+            }
+        ));
+        assert_eq!(attempts[0], retry);
+        assert!(attempts.len() > 1);
+        assert_eq!(entities.live[&start].retry_chunk, Some(retry));
     }
 
     #[test]

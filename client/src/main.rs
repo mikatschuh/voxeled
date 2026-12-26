@@ -145,6 +145,15 @@ impl EventHandler<'static> for FrameThread<'static> {
         let delta_seconds = self.delta_time.get_seconds() as f32;
 
         self.poll_hot_reload();
+
+        // Update meshes
+        if let Some(mesh_update_rx) = &mut self.tick_handle.mesh_update_rx
+            && self.change_mesh
+        {
+            self.gpu
+                .update_mesh(mesh_update_rx, self.config.gpu_mesh_upload_time);
+        }
+
         let input_frame = self
             .input_events
             .start_frame(delta_seconds, window.focused());
@@ -280,13 +289,6 @@ impl EventHandler<'static> for FrameThread<'static> {
             max_distance: self.config.render_distance / 32.,
             full_detail_range: self.config.full_detail_distance / 32.,
         };
-
-        if let Some(mesh_update_rx) = &mut self.tick_handle.mesh_update_rx
-            && self.change_mesh
-        {
-            self.gpu
-                .update_mesh(mesh_update_rx, self.config.gpu_mesh_upload_time);
-        }
 
         self.gpu.draw(frustum, &self.sprites, control_flow);
 
