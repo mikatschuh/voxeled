@@ -28,6 +28,11 @@ pub mod window;
 pub use shader::ShaderReloadError;
 pub(crate) use shader::ShaderSettings;
 
+pub enum Frame<'a> {
+    Loading,
+    World(voxine::frustum::Frustum, &'a [PlayerSprite]),
+}
+
 /// Provides access to the GPU for a specific window.
 pub struct Gpu<'a> {
     // bind groups:
@@ -54,6 +59,7 @@ pub struct Gpu<'a> {
     render_pipeline_layout: wgpu::PipelineLayout,
     post_processing_pipeline_layout: wgpu::PipelineLayout,
     render_pipeline: wgpu::RenderPipeline,
+    loading_pipeline: wgpu::RenderPipeline,
     post_processing_pipeline: wgpu::RenderPipeline,
 
     // camera
@@ -273,15 +279,16 @@ impl<'a> Gpu<'a> {
                 ],
                 push_constant_ranges: &[],
             });
-        let (render_pipeline, sprite_pipeline, post_processing_pipeline) = Self::load_pipelines(
-            &device,
-            &render_pipeline_layout,
-            &post_processing_pipeline_layout,
-            surface_config.format,
-            ShaderSettings::from(config),
-        )
-        .await
-        .expect("load startup shaders");
+        let (render_pipeline, sprite_pipeline, loading_pipeline, post_processing_pipeline) =
+            Self::load_pipelines(
+                &device,
+                &render_pipeline_layout,
+                &post_processing_pipeline_layout,
+                surface_config.format,
+                ShaderSettings::from(config),
+            )
+            .await
+            .expect("load startup shaders");
 
         let render_target = Texture::create_rendering_target(&device, &surface_config);
 
@@ -360,6 +367,7 @@ impl<'a> Gpu<'a> {
             render_pipeline_layout,
             post_processing_pipeline_layout,
             render_pipeline,
+            loading_pipeline,
             post_processing_pipeline,
             depth_texture_bind_group_layout,
             render_target_bind_group_layout,
@@ -378,6 +386,7 @@ impl<'a> Gpu<'a> {
         (
             self.render_pipeline,
             self.sprite_pipeline,
+            self.loading_pipeline,
             self.post_processing_pipeline,
         ) = Self::load_pipelines(
             &self.device,
@@ -398,6 +407,7 @@ impl<'a> Gpu<'a> {
         settings: ShaderSettings,
     ) -> Result<
         (
+            wgpu::RenderPipeline,
             wgpu::RenderPipeline,
             wgpu::RenderPipeline,
             wgpu::RenderPipeline,
@@ -437,6 +447,7 @@ impl<'a> Gpu<'a> {
         post_processing_pipeline_layout: &wgpu::PipelineLayout,
         format: wgpu::TextureFormat,
     ) -> (
+        wgpu::RenderPipeline,
         wgpu::RenderPipeline,
         wgpu::RenderPipeline,
         wgpu::RenderPipeline,
@@ -500,22 +511,10 @@ impl<'a> Gpu<'a> {
                 cache: None,
             })
         };
-        (
-            scene_pipeline(
-                "Render Pipeline",
-                "vs_main",
-                "fs_main",
-                voxine::Instance::desc(),
-            ),
-            scene_pipeline(
-                "Player sprite",
-                "sprite_vs",
-                "sprite_fs",
-                sprite::Instance::layout(),
-            ),
+        let fullscreen_pipeline = |label, layout, fragment| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Post Processing Pipeline"),
-                layout: Some(post_processing_pipeline_layout),
+                label: Some(label),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: shader,
                     entry_point: Some("full_screen_quat"),
@@ -524,7 +523,7 @@ impl<'a> Gpu<'a> {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
-                    entry_point: Some("post_processing"),
+                    entry_point: Some(fragment),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
                         blend: Some(wgpu::BlendState::REPLACE), // Overwrite existing values
@@ -549,7 +548,27 @@ impl<'a> Gpu<'a> {
                 },
                 multiview: None,
                 cache: None,
-            }),
+            })
+        };
+        (
+            scene_pipeline(
+                "Render Pipeline",
+                "vs_main",
+                "fs_main",
+                voxine::Instance::desc(),
+            ),
+            scene_pipeline(
+                "Player sprite",
+                "sprite_vs",
+                "sprite_fs",
+                sprite::Instance::layout(),
+            ),
+            fullscreen_pipeline("Loading screen", render_pipeline_layout, "loading_screen"),
+            fullscreen_pipeline(
+                "Post Processing Pipeline",
+                post_processing_pipeline_layout,
+                "post_processing",
+            ),
         )
     }
 
@@ -674,13 +693,8 @@ impl<'a> Gpu<'a> {
     /// Draws a new frame.
     /// # Errors
     ///
-    pub fn draw(
-        &mut self,
-        frustum: voxine::frustum::Frustum,
-        sprites: &[PlayerSprite],
-        control_flow: &EventLoopWindowTarget<()>,
-    ) {
-        match self.try_draw(frustum, sprites) {
+    pub fn draw(&mut self, frame: Frame<'_>, control_flow: &EventLoopWindowTarget<()>) {
+        match self.try_draw(frame) {
             Ok(_) => {}
             // Reconfigure the surface if it's lost or outdated
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => self.reconfigure(),
@@ -698,11 +712,7 @@ impl<'a> Gpu<'a> {
         }
     }
 
-    fn try_draw(
-        &mut self,
-        frustum: voxine::frustum::Frustum,
-        sprites: &[PlayerSprite],
-    ) -> Result<(), wgpu::SurfaceError> {
+    fn try_draw(&mut self, frame: Frame<'_>) -> Result<(), wgpu::SurfaceError> {
         let draw_start = self.perf_stats.as_ref().map(|_| Instant::now());
         let output = self.surface.get_current_texture()?;
         let output_view = output
@@ -715,6 +725,65 @@ impl<'a> Gpu<'a> {
                 label: Some("Render Encoder"),
             });
 
+        let loading = matches!(frame, Frame::Loading);
+        if let Frame::World(frustum, sprites) = frame {
+            self.draw_world(&mut encoder, frustum, sprites, draw_start);
+        }
+
+        // Draw the loading tiles or post-process the world directly onto the surface.
+        {
+            let mut screen_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Render Pass - Screen"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &output_view, // Render to the screen
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None, // No depth buffer needed
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            });
+
+            if loading {
+                screen_pass.set_pipeline(&self.loading_pipeline);
+                screen_pass.set_bind_group(0, &self.diffuse_bind_group, &[]);
+                screen_pass.set_bind_group(1, &self.camera_bind_group, &[]);
+            } else {
+                screen_pass.set_pipeline(&self.post_processing_pipeline);
+                screen_pass.set_bind_group(0, &self.render_target_bind_group, &[]); // Use the scene as the input texture
+                screen_pass.set_bind_group(1, &self.depth_texture_bind_group, &[]);
+                screen_pass.set_bind_group(2, &self.camera_bind_group, &[]);
+            }
+            screen_pass.draw(0..6, 0..1); // Full-screen quad with six vertices
+        }
+
+        // Submit commands to the GPU
+        self.queue.submit(std::iter::once(encoder.finish()));
+        output.present(); // Present the frame on screen
+        if let (Some(stats), Some(start)) = (&mut self.perf_stats, draw_start) {
+            stats.frames += 1;
+            stats.total_draw_time.add(start.elapsed());
+            stats.maybe_report();
+        }
+
+        Ok(())
+    }
+
+    fn draw_world(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        frustum: voxine::frustum::Frustum,
+        sprites: &[PlayerSprite],
+        draw_start: Option<Instant>,
+    ) {
         // First render pass: Draw the scene to the render target
         let main_pass_start = draw_start.map(|_| Instant::now());
         let mut visible_chunks = 0_u64;
@@ -817,46 +886,6 @@ impl<'a> Gpu<'a> {
             stats.visible_chunks += visible_chunks;
             stats.visible_faces += visible_faces;
         }
-
-        // Second render pass: Use the first texture as input for post-processing
-        {
-            let mut post_process_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Render Pass - Post Processing"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &output_view, // Render to the screen
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.0,
-                            g: 0.0,
-                            b: 0.0,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None, // No depth buffer needed
-                occlusion_query_set: None,
-                timestamp_writes: None,
-            });
-
-            post_process_pass.set_pipeline(&self.post_processing_pipeline);
-            post_process_pass.set_bind_group(0, &self.render_target_bind_group, &[]); // Use the scene as the input texture
-            post_process_pass.set_bind_group(1, &self.depth_texture_bind_group, &[]);
-            post_process_pass.set_bind_group(2, &self.camera_bind_group, &[]);
-            post_process_pass.draw(0..6, 0..1); // Full-screen quad with six vertices
-        }
-
-        // Submit commands to the GPU
-        self.queue.submit(std::iter::once(encoder.finish()));
-        output.present(); // Present the frame on screen
-        if let (Some(stats), Some(start)) = (&mut self.perf_stats, draw_start) {
-            stats.frames += 1;
-            stats.total_draw_time.add(start.elapsed());
-            stats.maybe_report();
-        }
-
-        Ok(())
     }
 }
 

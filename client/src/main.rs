@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 use glam::{DVec3, Vec2, Vec3};
 use input::InputEvents;
@@ -181,7 +181,7 @@ impl EventHandler<'static> for FrameThread<'static> {
                         break 'blk self.player.as_mut().unwrap();
                     } else {
                         drop(input_frame);
-                        self.draw_loading_screen();
+                        self.draw_loading_screen(control_flow);
                         return;
                     }
                 }
@@ -195,7 +195,7 @@ impl EventHandler<'static> for FrameThread<'static> {
                         self.player = Err(false);
                     }
                     drop(input_frame);
-                    self.draw_loading_screen();
+                    self.draw_loading_screen(control_flow);
                     return;
                 }
             }
@@ -290,7 +290,8 @@ impl EventHandler<'static> for FrameThread<'static> {
             full_detail_range: self.config.full_detail_distance / 32.,
         };
 
-        self.gpu.draw(frustum, &self.sprites, control_flow);
+        self.gpu
+            .draw(gpu::Frame::World(frustum, &self.sprites), control_flow);
 
         self.frames_drawn += 1;
     }
@@ -315,7 +316,8 @@ impl EventHandler<'static> for FrameThread<'static> {
 }
 
 impl FrameThread<'_> {
-    fn draw_loading_screen(&mut self) {
+    fn draw_loading_screen(&mut self, control_flow: &EventLoopWindowTarget<()>) {
+        self.gpu.draw(gpu::Frame::Loading, control_flow);
         self.frames_drawn += 1;
     }
 }

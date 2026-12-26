@@ -4,6 +4,7 @@ task-cancelation-lod-threshold = 2
 render-distance = 1000
 max-chunks = 100_000
 
+gui-scale = 4
 vsync = "on"
 print-perf = false
 print-tps = true

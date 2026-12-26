@@ -9,12 +9,14 @@ use crate::config::Config;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct ShaderSettings {
+    gui_scale: u32,
     render_distance: f32,
 }
 
 impl From<&Config> for ShaderSettings {
     fn from(config: &Config) -> Self {
         Self {
+            gui_scale: config.gui_scale,
             render_distance: config.render_distance,
         }
     }
@@ -49,8 +51,10 @@ pub(super) fn make_shader(
     settings: ShaderSettings,
 ) -> Result<wgpu::ShaderModuleDescriptor<'static>, ShaderReloadError> {
     let mut shader_code = format!(
-        "const RENDER_DISTANCE: f32 = {:?};\n",
+        "const RENDER_DISTANCE: f32 = {:?};\nconst GUI_SCALE: u32 = {}u;\nconst DIRT1_LAYER: i32 = {};\n",
         settings.render_distance,
+        settings.gui_scale,
+        super::texture_set::Texture::Dirt1 as i32,
     );
     collect_shader(path, &mut shader_code)?;
     Ok(wgpu::ShaderModuleDescriptor {
@@ -104,6 +108,7 @@ mod tests {
         let shader = make_shader(
             &root,
             ShaderSettings {
+                gui_scale: 4,
                 render_distance: 7500.5,
             },
         )
@@ -127,6 +132,7 @@ mod tests {
         }) = make_shader(
             &path,
             ShaderSettings {
+                gui_scale: 4,
                 render_distance: 7500.0,
             },
         )

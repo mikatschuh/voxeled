@@ -39,6 +39,7 @@ pub struct ConfigFile {
     pub print_perf: bool,
     pub gpu_mesh_upload_time: f64,
     pub gamepad_scrolling_multiplier: f32,
+    pub gui_scale: u32,
     pub stick_multiplier: [f32; 2],
 
     pub player_starting_pos: [f32; 3],
@@ -70,6 +71,7 @@ pub struct Config {
     pub print_perf: bool,
     pub gpu_mesh_upload_time: f64,
     pub gamepad_scrolling_multiplier: f32,
+    pub gui_scale: u32,
     pub stick_multiplier: Vec2,
 
     pub player_starting_pos: Vec3,
@@ -118,6 +120,7 @@ pub struct LiveConfig {
     pub print_perf: bool,
     pub gpu_mesh_upload_time: f64,
     pub gamepad_scrolling_multiplier: f32,
+    pub gui_scale: u32,
     pub stick_multiplier: Vec2,
 }
 
@@ -149,6 +152,12 @@ impl ConfigFile {
             });
         }
 
+        if self.gui_scale == 0 {
+            return Err(Error {
+                msg: "gui-scale must be positive".into(),
+            });
+        }
+
         Ok(Config {
             full_detail_distance: self.full_detail_distance,
             full_detail_generation_distance: self.full_detail_generation_distance,
@@ -174,6 +183,7 @@ impl ConfigFile {
             vsync: self.vsync,
             print_perf: self.print_perf,
             gpu_mesh_upload_time: self.gpu_mesh_upload_time,
+            gui_scale: self.gui_scale,
             stick_multiplier: self.stick_multiplier.into(),
             gamepad_scrolling_multiplier: self.gamepad_scrolling_multiplier,
 
@@ -230,6 +240,7 @@ impl From<&Config> for LiveConfig {
             print_perf: value.print_perf,
             gpu_mesh_upload_time: value.gpu_mesh_upload_time,
             gamepad_scrolling_multiplier: value.gamepad_scrolling_multiplier,
+            gui_scale: value.gui_scale,
             stick_multiplier: value.stick_multiplier,
         }
     }
@@ -288,6 +299,7 @@ impl Config {
             vsync,
             print_perf,
             gpu_mesh_upload_time,
+            gui_scale,
             stick_multiplier,
             gamepad_scrolling_multiplier,
         } = update;
@@ -302,6 +314,7 @@ impl Config {
         self.vsync = vsync;
         self.print_perf = print_perf;
         self.gpu_mesh_upload_time = gpu_mesh_upload_time;
+        self.gui_scale = gui_scale;
         self.stick_multiplier = stick_multiplier;
         self.gamepad_scrolling_multiplier = gamepad_scrolling_multiplier;
     }
