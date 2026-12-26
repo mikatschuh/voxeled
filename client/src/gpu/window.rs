@@ -40,6 +40,13 @@ impl<'a> Window<'a> {
         };
         self.window.set_cursor_grab(mode).unwrap();
         self.window.set_cursor_visible(!captured);
+
+        // On refocus, winit may already cache the cursor as visible from focus
+        // loss. Resetting the icon forces AppKit to refresh the cursor rects.
+        #[cfg(target_os = "macos")]
+        if self.focused && !captured {
+            self.window.set_cursor_icon(window::CursorIcon::Default);
+        }
     }
 
     /// Sets the window size.
