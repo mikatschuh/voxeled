@@ -1,20 +1,16 @@
 full-detail-distance = 400
 full-detail-generation-distance = 400
 task-cancelation-lod-threshold = 2
-render-distance = 10_000
+render-distance = 1000
 max-chunks = 100_000
 
-vsync = "on"       # "on" or "off"
+vsync = "on"
 print-perf = false
 print-tps = true
 print-tps-per = 5
 target-tps = 60
 
-starting-pos = [
-    -299.259,
-    +2275.217,
-    +629.295,
-] # [-17252.209, +4873.935, +8548.131]
+player-starting-pos = [0, 0, 0] # [-17252.209, +4873.935, +8548.131]
 fov = 1.04719755
 near-plane = 0.3
 

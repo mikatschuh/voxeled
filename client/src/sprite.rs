@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use glam::Vec3;
-use voxine::{LOCAL_PLAYER_ID, RenderSnapshot, camera::CameraController};
+use voxine::{LOCAL_PLAYER_ID, RenderSnapshot, camera::PlayerCamera};
 
 use crate::gpu::PlayerSprite;
 
@@ -9,18 +9,19 @@ pub fn sample_sprites(
     snapshot: &RenderSnapshot,
     now: Instant,
     sprites: &mut Vec<PlayerSprite>,
-    detached_camera: Option<&CameraController>,
+    detached_camera: Option<&PlayerCamera>,
 ) -> Vec3 {
     sprites.clear();
     let mut entities = snapshot.entities.iter();
-    let player = entities.next().expect("snapshot includes local player");
-    debug_assert_eq!(player.id, LOCAL_PLAYER_ID);
     let sample = |entity: &voxine::EntityUpdate| {
         entity
             .path
             .sample_at(now, snapshot.published, snapshot.interval)
     };
+    let player = entities.next().expect("player exists");
+    debug_assert_eq!(player.id, LOCAL_PLAYER_ID);
     let pos = sample(player);
+
     if let Some(camera) = detached_camera {
         sprites.push(PlayerSprite {
             pos,
@@ -29,6 +30,7 @@ pub fn sample_sprites(
             up: camera.up(),
         });
     }
+
     sprites.extend(entities.map(|entity| PlayerSprite {
         pos: sample(entity),
         facing: entity.facing,
@@ -95,7 +97,7 @@ mod tests {
                 .as_path(),
         )
         .unwrap();
-        let camera = CameraController::new(0., 0., true, &config.camera);
+        let camera = PlayerCamera::new(0., 0., true, &config.camera);
         sample_sprites(&snapshot, now, &mut sprites, Some(&camera));
         assert_eq!(sprites.len(), 1);
         assert_eq!(sprites[0].pos, Vec3::ONE);

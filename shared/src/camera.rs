@@ -3,7 +3,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::physics::{Aabb, Body, Trajectory, Voxel};
+use crate::physics::{Aabb, Body, Trajectory, VoxelCollider};
 
 pub fn dir_from_angle(yaw: f32, pitch: f32) -> Vec3 {
     let (sin_pitch, cos_pitch) = pitch.sin_cos();
@@ -32,7 +32,7 @@ pub struct CameraConfig {
 
 #[derive(Debug, Clone, Copy)]
 pub struct PlayerInput {
-    pub camera: CameraController,
+    pub camera: PlayerCamera,
     /// We trust that this is already normalized because of potential gamepad input
     pub input_vec: Vec3,
     /// Absolute counter so later render frames cannot overwrite a press.
@@ -43,10 +43,10 @@ impl Body {
     pub(crate) fn tick(
         &mut self,
         dt: f32,
-        camera: &CameraController,
+        camera: &PlayerCamera,
         input_vector: Vec3,
         jump: bool,
-        voxel: &impl Voxel,
+        voxel: &impl VoxelCollider,
         config: &CameraConfig,
     ) -> Trajectory {
         let mut acceleration = camera.acceleration(input_vector);
@@ -72,7 +72,7 @@ impl Body {
 
 /// View and movement controls. Only the tick thread owns the simulated body.
 #[derive(Debug, Clone, Copy)]
-pub struct CameraController {
+pub struct PlayerCamera {
     free_cam: bool,
     input_acc: f32, // camera speed
 
@@ -84,7 +84,7 @@ pub struct CameraController {
     up: Vec3,
 }
 
-impl CameraController {
+impl PlayerCamera {
     pub fn new(yaw: f32, pitch: f32, free_cam: bool, config: &CameraConfig) -> Self {
         let mut controller = Self {
             free_cam,

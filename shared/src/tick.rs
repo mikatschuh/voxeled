@@ -4,13 +4,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glam::Vec3;
+use glam::{IVec3, Vec3};
 use rtrb::RingBuffer;
 use tokio::io;
 
 use crate::{
     Chunk, ComposableGenerator, MeshReceiver, MeshSender,
-    camera::PlayerInput,
+    camera::{PlayerCamera, PlayerInput},
     chunk::ChunkID,
     config::{ConfigUpdate, TickConfig, WorkerConfig},
     flood_fill::{SphereFiller, chunk_neighbors},
@@ -26,18 +26,22 @@ use crate::{
 const MAX_LOD: usize = 16;
 
 pub enum Update {
+    SpawnPlayer,
     ConfigUpdate(ConfigUpdate),
     ShutDown,
 }
 
 pub const LOCAL_PLAYER_ID: usize = 0;
 
-/// Complete set of live entities, with the local player first.
+/// A snapshot containing all live entities.
+#[derive(Debug)]
 pub struct RenderSnapshot {
     pub published: Instant,
     pub interval: Duration,
     pub entities: Vec<EntityUpdate>,
 }
+
+#[derive(Debug)]
 pub struct EntityUpdate {
     pub id: usize,
     pub path: Trajectory,
@@ -90,16 +94,6 @@ fn chunk_rounded(body: &Body) -> Vec3 {
     (body.pos() / 32.).round()
 }
 
-impl PlayerEntity {
-    fn new(input: PlayerInput, body: Body) -> Self {
-        Self {
-            filler: SphereFiller::new(chunk_rounded(&body), 10_000),
-            input,
-            body,
-        }
-    }
-}
-
 #[derive(Default)]
 struct Entities {
     next_id: usize,
@@ -144,8 +138,8 @@ pub struct TickThread {
     solid_map: [HashMap<ChunkID, BitMap2D>; 6],
     solid_map_rx: mpsc::Receiver<(ChunkID, Box<[BitMap2D; 6]>)>,
 
-    collider: HashMap<ChunkID, BitMap3D>,
-    collider_rx: mpsc::Receiver<(ChunkID, Box<[[u32; 32]; 32]>)>,
+    collider: HashMap<IVec3, BitMap3D>,
+    collider_rx: mpsc::Receiver<(IVec3, Box<[[u32; 32]; 32]>)>,
 
     entities: Entities,
 
@@ -157,7 +151,6 @@ pub struct TickThread {
 impl TickThread {
     fn new(
         config: TickConfig,
-        player: Option<(PlayerInput, Body)>,
         world_generator: ComposableGenerator,
         frame_handle: FrameHandle,
     ) -> Result<TickThread, io::Error> {
@@ -186,18 +179,13 @@ impl TickThread {
             meshes: frame_handle.mesh_update_tx.clone(),
         })?;
 
-        let mut entities = Entities::default();
-        if let Some((input, body)) = player {
-            entities.spawn_at_id(LOCAL_PLAYER_ID, PlayerEntity::new(input, body));
-        }
-
         let state = TickThread {
             pending_worker_config_update: None,
             chunks: HashMap::with_capacity(10_000),
             retry_chunk: None,
             submitted_chunks: HashSet::with_capacity(10_000),
-            collider: HashMap::<ChunkID, BitMap3D>::with_capacity(10_000),
-            entities,
+            collider: HashMap::<IVec3, BitMap3D>::with_capacity(10_000),
+            entities: Entities::default(),
             solid_map: [
                 HashMap::with_capacity(10_000),
                 HashMap::with_capacity(10_000),
@@ -232,6 +220,18 @@ impl TickThread {
             };
             use Update::*;
             match update {
+                SpawnPlayer => {
+                    let body = Body::at(self.config.player_starting_pos);
+                    self.entities.spawn(PlayerEntity {
+                        input: PlayerInput {
+                            camera: PlayerCamera::new(0.0, 0.0, true, &self.config.camera),
+                            input_vec: Vec3::ZERO,
+                            jump_seq: 0,
+                        },
+                        filler: SphereFiller::new(chunk_rounded(&body), 10_000),
+                        body,
+                    });
+                }
                 ConfigUpdate(update) => {
                     let new_worker_config = WorkerConfig::from(&update);
                     if new_worker_config != WorkerConfig::from(&self.config) {
@@ -427,7 +427,6 @@ impl TickThread {
 
 pub fn tick_thread(
     config: TickConfig,
-    player: Option<(PlayerInput, Body)>,
     world_generator: ComposableGenerator,
 ) -> Result<TickHandle, io::Error> {
     // frame thread interface
@@ -453,7 +452,7 @@ pub fn tick_thread(
     thread::Builder::new()
         .name("tick thread".to_owned())
         .spawn(move || -> Result<(), io::Error> {
-            let mut state = TickThread::new(config, player, world_generator, frame_handle)?;
+            let mut state = TickThread::new(config, world_generator, frame_handle)?;
             loop {
                 if state.tick().is_err() {
                     break;
@@ -483,7 +482,7 @@ mod tests {
     use super::*;
 
     fn test_player(pos: Vec3) -> PlayerEntity {
-        use crate::camera::{CameraConfig, CameraController};
+        use crate::camera::{CameraConfig, PlayerCamera};
         let config = CameraConfig {
             drag: 1.,
             voxel_friction: 0.,
@@ -496,14 +495,16 @@ mod tests {
             air_control: 1.,
             sensitivity: 1.,
         };
-        PlayerEntity::new(
-            PlayerInput {
-                camera: CameraController::new(0., 0., false, &config),
+        let body = Body::at(pos);
+        PlayerEntity {
+            filler: SphereFiller::new(chunk_rounded(&body), 10_000),
+            input: PlayerInput {
+                camera: PlayerCamera::new(0., 0., false, &config),
                 input_vec: Vec3::ZERO,
                 jump_seq: 0,
             },
-            Body::at(pos),
-        )
+            body,
+        }
     }
 
     #[test]
@@ -537,7 +538,7 @@ mod tests {
         let interval = tick_interval(60.0);
         let mut player = Body::at(Vec3::ZERO);
         player.add_impulse(Vec3::X * 60.0);
-        let empty = HashMap::<ChunkID, BitMap3D>::new();
+        let empty = HashMap::<IVec3, BitMap3D>::new();
         let published = Instant::now();
         let (tx, rx) = mpsc::new(1);
         for _ in 0..2 {

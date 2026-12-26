@@ -1,9 +1,9 @@
+use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::Lod;
 
 /// This is the configuration for the tick thread
-#[derive(Deserialize, Serialize)]
 pub struct TickConfig {
     pub full_detail_distance: f32,
     pub task_cancelation_lod_threshold: Lod,
@@ -12,6 +12,7 @@ pub struct TickConfig {
 
     pub print_tps_per: Option<f64>,
     pub target_tps: f64,
+    pub player_starting_pos: Vec3,
     pub camera: crate::camera::CameraConfig,
 
     pub worker_count: usize,

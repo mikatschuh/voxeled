@@ -131,7 +131,7 @@ impl KeyboardState {
                             return;
                         }
                         KeyCode::KeyR => {
-                            input_map.remesh = true;
+                            input_map.toggle_remesh = true;
                             return;
                         }
                         KeyCode::Digit2 => {

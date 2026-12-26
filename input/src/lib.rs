@@ -21,7 +21,7 @@ pub struct InputEvents {
     key_map: KeyMap,
     input_map: InputMap,
     #[cfg(target_os = "macos")]
-    wheel: Option<wheel::MouseWheel>,
+    mouse_wheel: Option<wheel::MouseWheel>,
 
     gilrs: Gilrs,
 }
@@ -41,7 +41,7 @@ impl ScrollSteps {
 #[derive(Clone, Debug, Default)]
 pub struct InputMap {
     pub pause: bool,
-    pub remesh: bool,
+    pub toggle_remesh: bool,
     pub lod_up: bool,
     pub lod_down: bool,
     pub free_cam: bool,
@@ -60,7 +60,7 @@ impl InputEvents {
             key_map: KeyMap::from_file("keymap.json")?,
             input_map: InputMap::default(),
             #[cfg(target_os = "macos")]
-            wheel: wheel::MouseWheel::open()
+            mouse_wheel: wheel::MouseWheel::open()
                 .map_err(|error| eprintln!("{error}"))
                 .ok(),
 
@@ -77,9 +77,52 @@ impl InputEvents {
             .process(&self.key_map, &mut self.input_map, event, own_window_id);
     }
 
+    pub fn clear_input(&mut self) {
+        self.keyboard_state = KeyboardState::default();
+        self.gamepad_state = GamepadState::default();
+        self.input_map = InputMap::default();
+
+        #[cfg(target_os = "macos")]
+        if let Some(wheel) = &self.mouse_wheel {
+            wheel.clear();
+        }
+    }
+
     pub fn poll_gamepad(&mut self, focused: bool) {
         self.gamepad_state
             .poll(&mut self.gilrs, &mut self.input_map, focused);
+    }
+
+    pub fn set_mouse_wheel_active(&self, active: bool) {
+        #[cfg(target_os = "macos")]
+        if let Some(wheel) = &self.mouse_wheel {
+            wheel.set_active(active);
+        }
+    }
+
+    pub fn start_frame<'a>(&'a mut self, delta_seconds: f32, focused: bool) -> InputFrame<'a> {
+        self.poll_gamepad(focused);
+        InputFrame {
+            delta_seconds,
+            keyboard_state: &mut self.keyboard_state,
+            gamepad_state: &mut self.gamepad_state,
+            mouse_wheel: self.mouse_wheel.as_mut(),
+            input_map: &mut self.input_map,
+        }
+    }
+}
+
+pub struct InputFrame<'a> {
+    delta_seconds: f32,
+    keyboard_state: &'a mut KeyboardState,
+    gamepad_state: &'a mut GamepadState,
+    mouse_wheel: Option<&'a mut MouseWheel>,
+    input_map: &'a mut InputMap,
+}
+
+impl InputFrame<'_> {
+    pub fn input_map(&self) -> &InputMap {
+        self.input_map
     }
 
     pub fn clamped_3d_input(&self) -> Vec3 {
@@ -92,48 +135,39 @@ impl InputEvents {
             .clamp_length_max(1.)
     }
 
-    pub fn turn(&self, delta_seconds: f32, stick_multipier: Vec2) -> Vec2 {
-        self.keyboard_state.turning() + self.gamepad_state.turning(delta_seconds) * stick_multipier
+    pub fn turn(&self, stick_multipier: Vec2) -> Vec2 {
+        self.keyboard_state.turning()
+            + self.gamepad_state.turning(self.delta_seconds) * stick_multipier
     }
 
     pub fn scroll(&self, gamepad_multipier: f32) -> f32 {
         let gamepad = self.gamepad_state.scroll_steps();
 
         #[cfg(target_os = "macos")]
-        let mouse = self.wheel.as_ref().map_or(0, wheel::MouseWheel::adjustment);
+        let mouse = self
+            .mouse_wheel
+            .as_deref()
+            .map_or(0, wheel::MouseWheel::adjustment);
         #[cfg(not(target_os = "macos"))]
         let mouse = self.keyboard_state.scroll_steps();
 
         gamepad as f32 * gamepad_multipier + mouse as f32
     }
 
-    pub fn input_map(&self) -> &InputMap {
-        &self.input_map
-    }
-
     pub fn set_mouse_wheel_active(&self, active: bool) {
         #[cfg(target_os = "macos")]
-        if let Some(wheel) = &self.wheel {
+        if let Some(wheel) = &self.mouse_wheel {
             wheel.set_active(active);
         }
     }
+}
 
-    pub fn end_frame(&mut self) {
+impl Drop for InputFrame<'_> {
+    fn drop(&mut self) {
         #[cfg(target_os = "macos")]
-        self.wheel.as_ref().map(MouseWheel::clear);
+        self.mouse_wheel.as_deref().map(MouseWheel::clear);
 
         self.keyboard_state.end_frame();
-        self.input_map = InputMap::default();
-    }
-
-    pub fn clear_input(&mut self) {
-        self.keyboard_state = KeyboardState::default();
-        self.gamepad_state = GamepadState::default();
-        self.input_map = InputMap::default();
-
-        #[cfg(target_os = "macos")]
-        if let Some(wheel) = &self.wheel {
-            wheel.clear();
-        }
+        *self.input_map = InputMap::default();
     }
 }

@@ -55,22 +55,22 @@ impl Aabb {
         self.min + PLAYER_MIN_EXTENTS
     }
 
-    pub fn step(&mut self, delta: Vec3) {
+    pub fn move_by(&mut self, delta: Vec3) {
         self.min += delta;
         self.max += delta;
     }
 
-    pub fn step_x(&mut self, delta: f32) {
+    pub fn move_x(&mut self, delta: f32) {
         self.min.x += delta;
         self.max.x += delta;
     }
 
-    pub fn step_y(&mut self, delta: f32) {
+    pub fn move_y(&mut self, delta: f32) {
         self.min.y += delta;
         self.max.y += delta;
     }
 
-    pub fn step_z(&mut self, delta: f32) {
+    pub fn move_z(&mut self, delta: f32) {
         self.min.z += delta;
         self.max.z += delta;
     }

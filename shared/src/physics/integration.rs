@@ -1,7 +1,7 @@
 use glam::{DVec3, Vec3};
 
 use super::{
-    Aabb, Voxel,
+    Aabb, VoxelCollider,
     aabb::{PLAYER_MAX_EXTENTS, PLAYER_MIN_EXTENTS},
     collision::SweepHit,
 };
@@ -75,7 +75,7 @@ fn snap_to_contact(pos: &mut DVec3, hit: &SweepHit) {
 
 fn try_step_up(
     pos: DVec3,
-    voxel: &impl Voxel,
+    voxel: &impl VoxelCollider,
     wall: &SweepHit,
     mut forward: Vec3,
 ) -> Option<StepUp> {
@@ -211,7 +211,7 @@ impl Body {
         time: f32,
         drag: Vec3,
         acceleration: Vec3,
-        voxel: &impl Voxel,
+        voxel: &impl VoxelCollider,
         restitution: f32,
         friction: f32,
     ) {
@@ -230,7 +230,7 @@ impl Body {
         time: f32,
         drag: Vec3,
         mut acceleration: Vec3,
-        voxel: &impl Voxel,
+        voxel: &impl VoxelCollider,
         (restitution, friction): (f32, f32),
         auto_step: bool,
     ) -> Trajectory {
@@ -343,7 +343,7 @@ mod tests {
 
     struct Empty;
 
-    impl Voxel for Empty {
+    impl VoxelCollider for Empty {
         fn solid_at(&self, _: IVec3) -> bool {
             false
         }
@@ -351,7 +351,7 @@ mod tests {
 
     struct Floor;
 
-    impl Voxel for Floor {
+    impl VoxelCollider for Floor {
         fn solid_at(&self, pos: IVec3) -> bool {
             pos.y == 0
         }
@@ -359,7 +359,7 @@ mod tests {
 
     struct StepTerrain<'a>(&'a [IVec3]);
 
-    impl Voxel for StepTerrain<'_> {
+    impl VoxelCollider for StepTerrain<'_> {
         fn solid_at(&self, pos: IVec3) -> bool {
             Floor.solid_at(pos) || self.0.contains(&pos)
         }
@@ -470,7 +470,7 @@ mod tests {
 
     struct Walls;
 
-    impl Voxel for Walls {
+    impl VoxelCollider for Walls {
         fn solid_at(&self, pos: IVec3) -> bool {
             pos.x == -2 || pos.x == 1
         }
@@ -479,7 +479,7 @@ mod tests {
     #[test]
     fn asymmetric_player_cannot_push_through_a_z_wall() {
         struct ZWall;
-        impl Voxel for ZWall {
+        impl VoxelCollider for ZWall {
             fn solid_at(&self, pos: IVec3) -> bool {
                 pos.z == 0
             }
@@ -565,7 +565,7 @@ mod tests {
 
     #[test]
     fn walking_applies_gravity_on_takeoff_but_the_floor_supports_rest() {
-        use crate::camera::{CameraConfig, CameraController, PlayerInput};
+        use crate::camera::{CameraConfig, PlayerCamera, PlayerInput};
 
         let config = CameraConfig {
             drag: 1.0,
@@ -580,7 +580,7 @@ mod tests {
             sensitivity: 1.0,
         };
         let input = PlayerInput {
-            camera: CameraController::new(0.0, 0.0, false, &config),
+            camera: PlayerCamera::new(0.0, 0.0, false, &config),
             input_vec: Vec3::ZERO,
             jump_seq: 0,
         };

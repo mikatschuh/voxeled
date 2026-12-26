@@ -41,7 +41,7 @@ pub struct ConfigFile {
     pub gamepad_scrolling_multiplier: f32,
     pub stick_multiplier: [f32; 2],
 
-    pub starting_pos: [f32; 3],
+    pub player_starting_pos: [f32; 3],
     pub fov: f32,
     pub near_plane: f32,
 
@@ -72,7 +72,7 @@ pub struct Config {
     pub gamepad_scrolling_multiplier: f32,
     pub stick_multiplier: Vec2,
 
-    pub starting_pos: Vec3,
+    pub player_starting_pos: Vec3,
     pub fov: f32,
     pub near_plane: f32,
 
@@ -89,7 +89,7 @@ pub struct Config {
 
 #[derive(PartialEq)]
 pub struct BootConfig {
-    pub starting_pos: Vec3,
+    pub player_starting_pos: Vec3,
     pub fov: f32,
     pub near_plane: f32,
 
@@ -177,7 +177,7 @@ impl ConfigFile {
             stick_multiplier: self.stick_multiplier.into(),
             gamepad_scrolling_multiplier: self.gamepad_scrolling_multiplier,
 
-            starting_pos: self.starting_pos.into(),
+            player_starting_pos: self.player_starting_pos.into(),
             fov: self.fov,
             near_plane: self.near_plane,
 
@@ -197,7 +197,7 @@ impl ConfigFile {
 impl From<&Config> for BootConfig {
     fn from(value: &Config) -> Self {
         BootConfig {
-            starting_pos: value.starting_pos,
+            player_starting_pos: value.player_starting_pos,
             fov: value.fov,
             near_plane: value.near_plane,
 
@@ -244,6 +244,7 @@ impl From<&Config> for TickConfig {
 
             print_tps_per: value.print_tps_per,
             target_tps: value.target_tps,
+            player_starting_pos: value.player_starting_pos,
             camera: value.camera.clone(),
 
             worker_count: value.worker_count,

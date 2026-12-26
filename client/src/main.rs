@@ -14,10 +14,9 @@ use crate::{
 use voxine::{
     ComposableGenerator, DeltaTime, EntityInputUpdate, Gen3D, InputSnapshot, LOCAL_PLAYER_ID,
     Noise, RenderSnapshot,
-    camera::{CameraController, PlayerInput},
+    camera::{PlayerCamera, PlayerInput},
     config::TickConfig,
     frustum::Frustum,
-    physics::Body,
 };
 
 mod config;
@@ -38,9 +37,9 @@ struct FrameThread<'a> {
     gpu: gpu::Gpu<'a>,
 
     tick_handle: voxine::TickHandle,
-    camera: CameraController,
-    jump_seq: u64,
-    snapshot: Option<RenderSnapshot>,
+
+    /// Data surrounding the player or alternatively if the spawn command has to be retried
+    player: Result<Player, bool>,
     sprites: Vec<PlayerSprite>,
 
     config: Config,
@@ -51,8 +50,16 @@ struct FrameThread<'a> {
     input_events: InputEvents,
     frames_drawn: usize,
     change_mesh: bool,
-    camera_detatched: bool,
     paused: bool,
+}
+
+#[derive(Debug)]
+struct Player {
+    camera: PlayerCamera,
+    jump_seq: u64,
+    snapshot: RenderSnapshot,
+
+    camera_detatched: bool,
 }
 
 impl EventHandler<'static> for FrameThread<'static> {
@@ -69,58 +76,47 @@ impl EventHandler<'static> for FrameThread<'static> {
         let seed: u64 = 0x21b9_cabc_bf21_272e; // 0x6bfb_9999_77f4_cd52;
         println!("world seed: {:16x}", seed);
 
-        let pos = config.starting_pos;
-        let camera = CameraController::new(0., 0., true, &config.camera);
-        let jump_seq = 0;
+        let world_gen = ComposableGenerator::dirt(seed >> 31)
+            * ComposableGenerator::gen_3d(
+                Gen3D {
+                    noise: Noise::new(seed as u32),
+                    octaves: 1,
+                    scale: DVec3::splat(70.),
+                    predicate: Box::new(|x: f64| x * (1. - (-x / 0.3).exp()) < 0.6),
+                },
+                voxine::VoxelTypes::Air,
+            ) /*
+               * ComposableGenerator::gen_2d(
+                   voxine::Gen2D {
+                       invert: true,
+                       noise: Noise::new((seed ^ 0x19_af_2b_7c_e8_9a_7d_d3) as u32),
+                       octaves: 13,
+                       base_height: -1000.,
+                       scale: DVec3::new(10_000., 15., 10_000.),
+                   },
+                   voxine::VoxelTypes::Air,
+               ), * ComposableGenerator::gen_3d(
+                      Gen3D {
+                          noise: Noise::new(seed as u32),
+                          octaves: 3,
+                          scale: DVec3::splat(100.),
+                          predicate: Box::new(|x: f64| {
+                              let value = x.powf(5.);
+                              value >= 0.5 || value.is_nan()
+                          }),
+                      },
+                      voxine::VoxelTypes::Air,
+                  ) */;
+        let mut tick_handle = voxine::tick_thread(TickConfig::from(&config), world_gen).unwrap();
+        let retry_spawning = tick_handle
+            .updates_tx
+            .push(voxine::Update::SpawnPlayer)
+            .is_err();
         Self {
-            camera,
-            jump_seq,
-            snapshot: None,
+            player: Err(retry_spawning),
             sprites: Vec::new(),
 
-            tick_handle: voxine::tick_thread(
-                TickConfig::from(&config),
-                Some((
-                    PlayerInput {
-                        camera,
-                        input_vec: Vec3::ZERO,
-                        jump_seq,
-                    },
-                    Body::at(pos),
-                )),
-                ComposableGenerator::dirt(seed >> 31)
-                    * ComposableGenerator::gen_3d(
-                        Gen3D {
-                            noise: Noise::new(seed as u32),
-                            octaves: 1,
-                            scale: DVec3::splat(70.),
-                            predicate: Box::new(|x: f64| x * (1. - (-x / 0.3).exp()) < 0.6),
-                        },
-                        voxine::VoxelTypes::Air,
-                    ), /*
-                       * ComposableGenerator::gen_2d(
-                           voxine::Gen2D {
-                               invert: true,
-                               noise: Noise::new((seed ^ 0x19_af_2b_7c_e8_9a_7d_d3) as u32),
-                               octaves: 13,
-                               base_height: -1000.,
-                               scale: DVec3::new(10_000., 15., 10_000.),
-                           },
-                           voxine::VoxelTypes::Air,
-                       ), * ComposableGenerator::gen_3d(
-                              Gen3D {
-                                  noise: Noise::new(seed as u32),
-                                  octaves: 3,
-                                  scale: DVec3::splat(100.),
-                                  predicate: Box::new(|x: f64| {
-                                      let value = x.powf(5.);
-                                      value >= 0.5 || value.is_nan()
-                                  }),
-                              },
-                              voxine::VoxelTypes::Air,
-                          ) */
-            )
-            .unwrap(),
+            tick_handle,
             gpu: pollster::block_on(gpu::Gpu::connect_to(window, &config)),
 
             hot_reload,
@@ -130,7 +126,6 @@ impl EventHandler<'static> for FrameThread<'static> {
             input_events: input_event_filter,
             frames_drawn: 0,
             change_mesh: true,
-            camera_detatched: false,
             paused: false,
             delta_time,
             config,
@@ -150,44 +145,74 @@ impl EventHandler<'static> for FrameThread<'static> {
         let delta_seconds = self.delta_time.get_seconds() as f32;
 
         self.poll_hot_reload();
-        self.input_events.poll_gamepad(window.focused());
-
-        let input_map = self.input_events.input_map();
+        let input_frame = self
+            .input_events
+            .start_frame(delta_seconds, window.focused());
+        let input_map = input_frame.input_map();
 
         if input_map.pause && window.focused() {
             self.paused = !self.paused;
-            self.input_events.set_mouse_wheel_active(!self.paused);
+            input_frame.set_mouse_wheel_active(!self.paused);
             window.set_cursor_captured(window.focused() && !self.paused);
         }
 
-        let camera = &mut self.camera;
+        let player = 'blk: {
+            match &mut self.player {
+                Ok(p) => p,
+                Err(false) => {
+                    if let Ok(latest) = self.tick_handle.render_snapshot_rx.pop()
+                        && !latest.entities.is_empty()
+                    {
+                        self.player = Ok(Player {
+                            camera: PlayerCamera::new(0., 0., true, &self.config.camera),
+                            camera_detatched: false,
+                            jump_seq: 0,
+                            snapshot: latest,
+                        });
+                        break 'blk self.player.as_mut().unwrap();
+                    } else {
+                        drop(input_frame);
+                        self.draw_loading_screen();
+                        return;
+                    }
+                }
+                Err(true) => {
+                    if self
+                        .tick_handle
+                        .updates_tx
+                        .push(voxine::Update::SpawnPlayer)
+                        .is_ok()
+                    {
+                        self.player = Err(false);
+                    }
+                    drop(input_frame);
+                    self.draw_loading_screen();
+                    return;
+                }
+            }
+        };
         let accept_input = !self.paused && window.focused();
-
         let (input_vec, print_status) = if accept_input {
             if input_map.free_cam {
-                camera.toggle_free_cam();
+                player.camera.toggle_free_cam();
             }
-            if input_map.remesh {
+            if input_map.toggle_remesh {
                 self.change_mesh = !self.change_mesh;
             }
             if input_map.toggle_impl {
-                self.camera_detatched = !self.camera_detatched;
+                player.camera_detatched = !player.camera_detatched;
             }
 
-            let scroll = self
-                .input_events
-                .scroll(self.config.gamepad_scrolling_multiplier)
+            let scroll = input_frame.scroll(self.config.gamepad_scrolling_multiplier)
                 * self.config.camera.input_acc_change_sensitivity;
-            let turn = self
-                .input_events
-                .turn(delta_seconds, self.config.stick_multiplier)
-                * self.config.camera.sensitivity;
+            let turn =
+                input_frame.turn(self.config.stick_multiplier) * self.config.camera.sensitivity;
 
             if turn != Vec2::ZERO {
-                camera.rotate(Vec2::new(turn.x, -turn.y));
+                player.camera.rotate(Vec2::new(turn.x, -turn.y));
             }
             if scroll != 0. {
-                camera.update_input_acc(
+                player.camera.update_input_acc(
                     scroll,
                     self.config.camera.default_input_acc
                         / self.config.camera.max_input_acc_multiple,
@@ -195,42 +220,55 @@ impl EventHandler<'static> for FrameThread<'static> {
                         * self.config.camera.max_input_acc_multiple,
                 );
             }
-            if input_map.jump && !camera.free_cam() {
-                self.jump_seq = self.jump_seq.wrapping_add(1);
+            if input_map.jump && !player.camera.free_cam() {
+                player.jump_seq = player.jump_seq.wrapping_add(1);
             }
 
-            (self.input_vec(), input_map.status)
+            let input_vec = if player.camera.free_cam() {
+                input_frame.clamped_3d_input()
+            } else {
+                let movement = input_frame.clamped_2d_input();
+                Vec3::new(movement.x, 0., movement.y)
+            };
+            (input_vec, input_map.status)
         } else {
             (Vec3::ZERO, false)
         };
-        self.publish_player_input(input_vec);
+        // Publish Player Input
+        self.tick_handle.input_tx.push_latest(InputSnapshot {
+            inputs: vec![EntityInputUpdate {
+                id: LOCAL_PLAYER_ID,
+                input: PlayerInput {
+                    camera: player.camera,
+                    input_vec,
+                    jump_seq: player.jump_seq,
+                },
+            }],
+        });
         if let Ok(latest) = self.tick_handle.render_snapshot_rx.pop() {
-            self.snapshot = Some(latest);
+            player.snapshot = latest;
         }
-        let camera = &self.camera;
-        let pos = self
-            .snapshot
-            .as_ref()
-            .map_or(self.config.starting_pos, |snapshot| {
-                sample_sprites(
-                    snapshot,
-                    Instant::now(),
-                    &mut self.sprites,
-                    self.camera_detatched.then_some(camera),
-                )
-            });
+
+        let camera = &player.camera;
+        let pos = sample_sprites(
+            &player.snapshot,
+            Instant::now(),
+            &mut self.sprites,
+            player.camera_detatched.then_some(camera),
+        );
         if print_status {
             let fps = if delta_seconds <= 0.0 {
                 0.0
             } else {
                 delta_seconds.recip()
             };
-            let speed = self.snapshot.as_ref().map_or(0.0, |snapshot| {
-                snapshot.entities[0].path.avg_velocity(&snapshot.interval)
-            });
+            let speed = player.snapshot.entities[0]
+                .path
+                .avg_velocity(&player.snapshot.interval);
             println!("FPS: {fps}\tpos: {pos:?}\tvel: {:+12.5} kmh", speed * 3.6);
         }
-        if !self.camera_detatched {
+
+        if !player.camera_detatched {
             self.gpu
                 .update_view(View::new(pos, camera.dir(), camera.up()));
         }
@@ -252,7 +290,6 @@ impl EventHandler<'static> for FrameThread<'static> {
 
         self.gpu.draw(frustum, &self.sprites, control_flow);
 
-        self.input_events.end_frame();
         self.frames_drawn += 1;
     }
 
@@ -266,7 +303,6 @@ impl EventHandler<'static> for FrameThread<'static> {
         window.set_cursor_captured(window.focused() && !self.paused);
         if !window.focused() {
             self.paused = true;
-            self.publish_player_input(Vec3::ZERO);
             self.input_events.clear_input();
         }
     }
@@ -276,27 +312,9 @@ impl EventHandler<'static> for FrameThread<'static> {
     }
 }
 
-impl FrameThread<'static> {
-    fn publish_player_input(&self, input_vec: Vec3) {
-        self.tick_handle.input_tx.push_latest(InputSnapshot {
-            inputs: vec![EntityInputUpdate {
-                id: LOCAL_PLAYER_ID,
-                input: PlayerInput {
-                    camera: self.camera,
-                    input_vec,
-                    jump_seq: self.jump_seq,
-                },
-            }],
-        })
-    }
-
-    fn input_vec(&self) -> Vec3 {
-        if self.camera.free_cam() {
-            self.input_events.clamped_3d_input()
-        } else {
-            let movement = self.input_events.clamped_2d_input();
-            Vec3::new(movement.x, 0., movement.y)
-        }
+impl FrameThread<'_> {
+    fn draw_loading_screen(&mut self) {
+        self.frames_drawn += 1;
     }
 }
 

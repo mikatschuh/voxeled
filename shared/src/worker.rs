@@ -1,4 +1,4 @@
-use glam::UVec3;
+use glam::{IVec3, UVec3};
 
 use crate::{
     Chunk, ChunkID, ComposableGenerator, Generator, MeshSender, VoxelType, VoxelTypes,
@@ -22,7 +22,7 @@ pub struct Context {
     pub world_generator: ComposableGenerator,
 
     pub chunk_tx: mpsc::Sender<(ChunkID, Chunk)>,
-    pub collider_tx: mpsc::Sender<(ChunkID, Box<BitMap3D>)>,
+    pub collider_tx: mpsc::Sender<(IVec3, Box<BitMap3D>)>,
     pub solid_map_tx: mpsc::Sender<(ChunkID, Box<[BitMap2D; 6]>)>,
 
     pub meshes: Option<MeshSender>,
@@ -68,8 +68,10 @@ impl Context {
     pub fn generate_chunk(&mut self, chunk: ChunkID, neighbors: Box<[BitMap2D; 6]>) {
         let (data, empty) = self.world_generator.generate(chunk);
         if empty {
-            self.collider_tx
-                .push_wait((chunk, Box::new([[0u32; 32]; 32])));
+            if let ChunkID { pos, lod: 0 } = chunk {
+                self.collider_tx
+                    .push_wait((pos, Box::new([[0u32; 32]; 32])))
+            };
             if let Some(meshes) = &mut self.meshes {
                 meshes.push_wait((chunk, Mesh::new().bytes()))
             };
@@ -82,8 +84,10 @@ impl Context {
             return;
         }
 
-        let collider = Box::new(get_z_aligned_collider(&data));
-        self.collider_tx.push_wait((chunk, collider));
+        if let ChunkID { pos, lod: 0 } = chunk {
+            let collider = Box::new(get_z_aligned_collider(&data));
+            self.collider_tx.push_wait((pos, collider));
+        }
 
         if let Some(meshes) = &mut self.meshes {
             let solid_maps = Box::new(get_axis_aligned_solid_maps(&data));

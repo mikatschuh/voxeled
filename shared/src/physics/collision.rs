@@ -2,12 +2,7 @@ use std::{array, collections::HashMap};
 
 use glam::{IVec3, Vec3};
 
-use crate::{
-    block_axis,
-    chunk::{CHUNK_SIZE, ChunkID},
-    meshing::BitMap3D,
-    physics::Aabb,
-};
+use crate::{block_axis, chunk::CHUNK_SIZE, meshing::BitMap3D, physics::Aabb};
 
 pub(super) const EPSILON: f32 = 0.00001;
 
@@ -18,7 +13,7 @@ pub(super) struct SweepHit {
     pub normal: f32,
 }
 
-pub trait Voxel {
+pub trait VoxelCollider {
     fn solid_at(&self, pos: IVec3) -> bool;
 
     fn volume_collides(&self, (start_corner, end_corner): (IVec3, IVec3)) -> bool {
@@ -31,20 +26,20 @@ pub trait Voxel {
     }
 }
 
-impl Voxel for HashMap<ChunkID, BitMap3D> {
+impl VoxelCollider for HashMap<IVec3, BitMap3D> {
     fn solid_at(&self, pos: IVec3) -> bool {
         let chunk_size = CHUNK_SIZE as i32;
         let coords = pos.to_array();
         let chunk_pos = IVec3::from_array(coords.map(|axis| axis.div_euclid(chunk_size)));
         let [x, y, z] = coords.map(|axis| axis.rem_euclid(chunk_size) as usize);
 
-        self.get(&ChunkID::new(0, chunk_pos))
-            .is_some_and(|bitmap| bitmap[x][y] & (1_u32 << (31 - z)) != 0)
+        self.get(&chunk_pos)
+            .is_none_or(|bitmap| bitmap[x][y] & (1_u32 << (31 - z)) != 0)
     }
 }
 
 impl Aabb {
-    pub fn is_on_ground(&self, voxel: &impl Voxel) -> bool {
+    pub fn is_on_ground(&self, voxel: &impl VoxelCollider) -> bool {
         let ground_y = block_axis(self.min.y);
         if (ground_y as f32 - self.min.y).abs() > EPSILON {
             return false;
@@ -57,7 +52,7 @@ impl Aabb {
     }
 
     /// Finds the first contact along a straight displacement, including at its end.
-    pub(super) fn first_hit(&self, voxel: &impl Voxel, delta: Vec3) -> Option<SweepHit> {
+    pub(super) fn first_hit(&self, voxel: &impl VoxelCollider, delta: Vec3) -> Option<SweepHit> {
         if delta == Vec3::ZERO || voxel.volume_collides(self.blocks()) {
             return None;
         }
@@ -96,7 +91,7 @@ impl Aabb {
             let crossing = fraction_to_boundary.map(|time| time == fraction);
             // These are the minimal fractions
             let mut at_boundary = self.clone();
-            at_boundary.step(delta * fraction);
+            at_boundary.move_by(delta * fraction);
             let (mut min_block, mut max_block) = at_boundary.blocks();
 
             // Exclude entering layers until their crossing clears.
@@ -158,7 +153,7 @@ mod test {
 
     use crate::{
         chunk::ChunkID,
-        physics::{Aabb, Voxel},
+        physics::{Aabb, VoxelCollider},
     };
 
     #[test]
@@ -168,8 +163,8 @@ mod test {
         let mut positive_chunk = [[0_u32; 32]; 32];
         positive_chunk[31][2] = 1 << 31;
         let collider = HashMap::from([
-            (ChunkID::new(0, IVec3::new(-1, 0, -1)), negative_chunk),
-            (ChunkID::new(0, IVec3::new(-1, 0, 0)), positive_chunk),
+            (IVec3::new(-1, 0, -1), negative_chunk),
+            (IVec3::new(-1, 0, 0), positive_chunk),
         ]);
 
         assert!(collider.solid_at(IVec3::new(-1, 2, -1)));
@@ -254,7 +249,7 @@ mod test {
 
     struct SingleSolid(IVec3);
 
-    impl Voxel for SingleSolid {
+    impl VoxelCollider for SingleSolid {
         fn solid_at(&self, pos: IVec3) -> bool {
             pos == self.0
         }

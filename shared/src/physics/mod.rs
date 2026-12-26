@@ -5,4 +5,4 @@ mod integration;
 pub use integration::{Body, Trajectory};
 
 pub use aabb::Aabb;
-pub use collision::Voxel;
+pub use collision::VoxelCollider;
