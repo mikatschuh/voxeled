@@ -75,7 +75,6 @@ impl EventHandler for FrameThread<'static> {
 
         let delta_time = DeltaTime::new();
         let input_event_filter = InputEvents::new().expect("input event filter");
-        input_event_filter.set_mouse_wheel_active(window.has_focus());
 
         let seed: u64 = 0x21b9_cabc_bf21_272e; // 0x6bfb_9999_77f4_cd52;
         println!("world seed: {:16x}", seed);
@@ -169,7 +168,6 @@ impl EventHandler for FrameThread<'static> {
 
         if input_map.pause && focused {
             self.paused = !self.paused;
-            input_frame.set_mouse_wheel_active(!self.paused);
             set_cursor_captured(window, !self.paused);
         }
 
@@ -220,7 +218,7 @@ impl EventHandler for FrameThread<'static> {
                 player.camera_detatched = !player.camera_detatched;
             }
 
-            let scroll = input_frame.scroll(self.config.gamepad_scrolling_multiplier)
+            let scroll = input_frame.scroll_f32(self.config.gamepad_scrolling_multiplier)
                 * self.config.camera.input_acc_change_sensitivity;
             let turn =
                 input_frame.turn(self.config.stick_multiplier) * self.config.camera.sensitivity;
@@ -309,8 +307,6 @@ impl EventHandler for FrameThread<'static> {
     }
 
     fn window_focus_changed(&mut self, window: &Window, focused: bool) {
-        self.input_events
-            .set_mouse_wheel_active(focused && !self.paused);
         set_cursor_captured(window, focused && !self.paused);
         if !focused {
             self.paused = true;

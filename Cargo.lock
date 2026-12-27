@@ -1137,11 +1137,12 @@ dependencies = [
 name = "input"
 version = "0.1.0"
 dependencies = [
+ "block2",
+ "core-graphics",
  "gilrs",
  "glam",
  "log",
- "objc2-core-foundation",
- "objc2-io-kit",
+ "objc2",
  "serde",
  "serde_json",
  "winit",

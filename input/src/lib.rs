@@ -21,7 +21,7 @@ pub struct InputEvents {
     key_map: KeyMap,
     input_map: InputMap,
     #[cfg(target_os = "macos")]
-    mouse_wheel: Option<wheel::MouseWheel>,
+    mouse_wheel: Option<MouseWheel>,
 
     gilrs: Gilrs,
 }
@@ -60,7 +60,7 @@ impl InputEvents {
             key_map: KeyMap::from_file("keymap.json")?,
             input_map: InputMap::default(),
             #[cfg(target_os = "macos")]
-            mouse_wheel: wheel::MouseWheel::open()
+            mouse_wheel: MouseWheel::open()
                 .inspect_err(|error| log::warn!("{error}"))
                 .ok(),
 
@@ -84,7 +84,7 @@ impl InputEvents {
 
         #[cfg(target_os = "macos")]
         if let Some(wheel) = &self.mouse_wheel {
-            wheel.clear();
+            wheel.take_steps();
         }
     }
 
@@ -93,20 +93,14 @@ impl InputEvents {
             .poll(&mut self.gilrs, &mut self.input_map, focused);
     }
 
-    pub fn set_mouse_wheel_active(&self, active: bool) {
-        #[cfg(target_os = "macos")]
-        if let Some(wheel) = &self.mouse_wheel {
-            wheel.set_active(active);
-        }
-    }
-
     pub fn start_frame<'a>(&'a mut self, delta_seconds: f32, focused: bool) -> InputFrame<'a> {
         self.poll_gamepad(focused);
         InputFrame {
             delta_seconds,
             keyboard_state: &mut self.keyboard_state,
             gamepad_state: &mut self.gamepad_state,
-            mouse_wheel: self.mouse_wheel.as_mut(),
+            #[cfg(target_os = "macos")]
+            mouse_steps: self.mouse_wheel.as_ref().map_or(0, MouseWheel::take_steps),
             input_map: &mut self.input_map,
         }
     }
@@ -116,7 +110,8 @@ pub struct InputFrame<'a> {
     delta_seconds: f32,
     keyboard_state: &'a mut KeyboardState,
     gamepad_state: &'a mut GamepadState,
-    mouse_wheel: Option<&'a mut MouseWheel>,
+    #[cfg(target_os = "macos")]
+    mouse_steps: isize,
     input_map: &'a mut InputMap,
 }
 
@@ -140,34 +135,62 @@ impl InputFrame<'_> {
             + self.gamepad_state.turning(self.delta_seconds) * stick_multipier
     }
 
-    pub fn scroll(&self, gamepad_multipier: f32) -> f32 {
+    pub fn scroll(&self) -> isize {
         let gamepad = self.gamepad_state.scroll_steps();
 
         #[cfg(target_os = "macos")]
-        let mouse = self
-            .mouse_wheel
-            .as_deref()
-            .map_or(0, wheel::MouseWheel::adjustment);
+        // Paused frames drain the monitor too. Discard the resume frame's
+        // ticks because they may have arrived before gameplay resumed.
+        let mouse = if self.input_map.pause {
+            0
+        } else {
+            self.mouse_steps
+        };
+        #[cfg(not(target_os = "macos"))]
+        let mouse = self.keyboard_state.scroll_steps();
+        gamepad + mouse
+    }
+
+    pub fn scroll_f32(&self, gamepad_multipier: f32) -> f32 {
+        let gamepad = self.gamepad_state.scroll_steps();
+
+        #[cfg(target_os = "macos")]
+        // Paused frames drain the monitor too. Discard the resume frame's
+        // ticks because they may have arrived before gameplay resumed.
+        let mouse = if self.input_map.pause {
+            0
+        } else {
+            self.mouse_steps
+        };
         #[cfg(not(target_os = "macos"))]
         let mouse = self.keyboard_state.scroll_steps();
 
         gamepad as f32 * gamepad_multipier + mouse as f32
     }
-
-    pub fn set_mouse_wheel_active(&self, active: bool) {
-        #[cfg(target_os = "macos")]
-        if let Some(wheel) = &self.mouse_wheel {
-            wheel.set_active(active);
-        }
-    }
 }
 
 impl Drop for InputFrame<'_> {
     fn drop(&mut self) {
-        #[cfg(target_os = "macos")]
-        self.mouse_wheel.as_deref().map(MouseWheel::clear);
-
         self.keyboard_state.end_frame();
         *self.input_map = InputMap::default();
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pause_transition_discards_wheel_ticks() {
+        let frame = InputFrame {
+            delta_seconds: 0.0,
+            keyboard_state: &mut KeyboardState::default(),
+            gamepad_state: &mut GamepadState::default(),
+            mouse_steps: 3,
+            input_map: &mut InputMap::default(),
+        };
+        assert_eq!(frame.scroll_f32(1.0), 3.0);
+        frame.input_map.pause = true;
+        assert_eq!(frame.scroll_f32(1.0), 0.0);
     }
 }

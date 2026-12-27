@@ -14,5 +14,6 @@ serde_json = "1.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 log = "0.4"
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFNumber"] }
-objc2-io-kit = { version = "0.3.2", default-features = false, features = ["hid", "hidsystem"] }
+block2 = "0.3"
+objc2 = "0.4"
+core-graphics = "0.23"
