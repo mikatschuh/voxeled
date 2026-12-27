@@ -62,6 +62,11 @@ impl KeyboardState {
         )
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn set_motion(&mut self, delta: Vec2) {
+        self.mouse_motion = Some(PhysicalPosition::new(delta.x.into(), delta.y.into()));
+    }
+
     pub fn turning(&self) -> Vec2 {
         let mouse_motion = self.mouse_motion.unwrap_or(VEC64_ZERO);
         Vec2::new(mouse_motion.x as f32, mouse_motion.y as f32)
@@ -183,6 +188,19 @@ impl KeyboardState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_motion_replaces_even_late_winit_deltas() {
+        let mut keyboard = KeyboardState::default();
+        for delta in [Vec2::new(4., -3.), Vec2::ZERO] {
+            keyboard.mouse_motion = Some(PhysicalPosition::new(2., 1.));
+            keyboard.set_motion(delta);
+            assert_eq!(keyboard.turning(), delta);
+            keyboard.end_frame();
+            assert_eq!(keyboard.turning(), Vec2::ZERO);
+        }
+    }
 
     #[test]
     fn jump_press_pairs_require_a_release_and_do_not_overlap() {

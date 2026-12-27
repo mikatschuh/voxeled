@@ -9,7 +9,7 @@ gui-scale = 8
 # On macOS, fullscreen uses its own Space. Exclusive captures the display on a desktop Space.
 # Option+Return toggles exclusive capture. Either Command or Control releases it
 # until you return to the game or one second after releasing the pressed key.
-window-mode = "windowed"
+window-mode = "exclusive"
 vsync = "on"
 print-perf = false
 print-tps = true

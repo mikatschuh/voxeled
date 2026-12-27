@@ -58,6 +58,7 @@ mod tests {
             up: Vec3::Y,
         };
         let mut snapshot = RenderSnapshot {
+            tick: 0,
             published: now,
             interval: std::time::Duration::from_millis(20),
             entities: vec![

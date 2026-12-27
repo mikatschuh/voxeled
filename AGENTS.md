@@ -36,3 +36,5 @@ Add tests only when they provide a useful signal, such as catching a plausible r
 
 Try to not overuse state and abstraction, only use abstraction when it is inherent to the problem and minimize state if possible.
 For example when having a component like the `CameraController`, hand configuration to it per function call, it shouldn't own any itself.
+Always check whether a sensitive change surrounding App <-> OS communication requires new permissions and always 
+avoid requiring new permissions if functionality can be preserved anyways. Report if not.

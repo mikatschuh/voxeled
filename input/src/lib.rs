@@ -2,13 +2,15 @@ use gilrs::Gilrs;
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use winit::event::Event;
 
-#[cfg(target_os = "macos")]
-use crate::wheel::MouseWheel;
 use crate::{error::InputResult, gamepad::GamepadState, keyboard::KeyboardState, settings::KeyMap};
+#[cfg(target_os = "macos")]
+use crate::{mouse::Mouse, wheel::MouseWheel};
 
 mod error;
 mod gamepad;
 mod keyboard;
+#[cfg(target_os = "macos")]
+mod mouse;
 mod primitive;
 mod settings;
 #[cfg(target_os = "macos")]
@@ -22,6 +24,8 @@ pub struct InputEvents {
     input_map: InputMap,
     #[cfg(target_os = "macos")]
     mouse_wheel: Option<MouseWheel>,
+    #[cfg(target_os = "macos")]
+    mouse: Option<Mouse>,
 
     gilrs: Gilrs,
 }
@@ -60,6 +64,8 @@ impl InputEvents {
             key_map: KeyMap::from_file("keymap.json")?,
             input_map: InputMap::default(),
             #[cfg(target_os = "macos")]
+            mouse: None,
+            #[cfg(target_os = "macos")]
             mouse_wheel: MouseWheel::open()
                 .inspect_err(|error| log::warn!("{error}"))
                 .ok(),
@@ -83,8 +89,11 @@ impl InputEvents {
         self.input_map = InputMap::default();
 
         #[cfg(target_os = "macos")]
-        if let Some(wheel) = &self.mouse_wheel {
-            wheel.take_steps();
+        {
+            self.mouse = None;
+            if let Some(wheel) = &self.mouse_wheel {
+                wheel.take_steps();
+            }
         }
     }
 
@@ -95,6 +104,15 @@ impl InputEvents {
 
     pub fn start_frame<'a>(&'a mut self, delta_seconds: f32, focused: bool) -> InputFrame<'a> {
         self.poll_gamepad(focused);
+        #[cfg(target_os = "macos")]
+        if !focused || self.input_map.pause {
+            self.mouse = None;
+        } else if let Some(delta) = Mouse::sample(&mut self.mouse) {
+            // Replace even a zero delta: winit can deliver the same movement
+            // a frame later, after GameController has already reported it.
+            self.keyboard_state
+                .set_motion(delta * self.key_map.raw_mouse_multiplier);
+        }
         InputFrame {
             delta_seconds,
             keyboard_state: &mut self.keyboard_state,

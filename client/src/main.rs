@@ -26,6 +26,7 @@ mod event_loop;
 mod gpu;
 mod hot_reload;
 mod sprite;
+mod timing;
 
 fn main() {
     env_logger::Builder::from_env(
@@ -52,6 +53,7 @@ struct FrameThread<'a> {
 
     input_events: InputEvents,
     frames_drawn: usize,
+    timing: Option<timing::Timing>,
     change_mesh: bool,
     paused: bool,
 }
@@ -128,6 +130,7 @@ impl EventHandler for FrameThread<'static> {
 
             input_events: input_event_filter,
             frames_drawn: 0,
+            timing: std::env::var_os("VOX_TIMING").map(|_| timing::Timing::default()),
             change_mesh: true,
             paused: false,
             delta_time,
@@ -141,6 +144,14 @@ impl EventHandler for FrameThread<'static> {
     }
 
     fn handle_event(&mut self, event: &Event<()>, own_window_id: winit::window::WindowId) {
+        if let Some(timing) = &mut self.timing
+            && let Event::DeviceEvent {
+                event: winit::event::DeviceEvent::MouseMotion { delta },
+                ..
+            } = event
+        {
+            timing.mouse_motion(*delta);
+        }
         self.input_events.process_winit_event(event, own_window_id);
     }
 
@@ -264,13 +275,18 @@ impl EventHandler for FrameThread<'static> {
             player.snapshot = latest;
         }
 
+        let now = Instant::now();
+
         let camera = &player.camera;
         let pos = sample_sprites(
             &player.snapshot,
-            Instant::now(),
+            now,
             &mut self.sprites,
             player.camera_detatched.then_some(camera),
         );
+        if let Some(timing) = &mut self.timing {
+            timing.record(now, &player.snapshot, pos, camera, self.gpu.focal_pixels());
+        }
         if print_status {
             let fps = if delta_seconds <= 0.0 {
                 0.0

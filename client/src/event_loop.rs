@@ -116,6 +116,10 @@ fn request_window_mode(
 pub fn make_window<E: EventHandler>() {
     let event_loop = EventLoop::new().unwrap();
     let (window, mut handler) = E::new(&event_loop);
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("VOX_UNCOALESCED").is_some() {
+        macos::disable_mouse_coalescing();
+    }
     // Keep focus in event order so capture can detect a genuine focus transition.
     let mut focused = window.has_focus();
     #[cfg(target_os = "macos")]

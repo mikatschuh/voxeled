@@ -14,6 +14,15 @@ use super::WindowMode;
 mod capture;
 use capture::{Capture, Mode};
 
+pub(super) fn disable_mouse_coalescing() {
+    // SAFETY: AppKit is initialized and we're on the main event-loop thread.
+    unsafe {
+        let _: () = msg_send![class!(NSEvent), setMouseCoalescingEnabled: false];
+        let enabled: bool = msg_send![class!(NSEvent), isMouseCoalescingEnabled];
+        log::info!("AppKit mouse coalescing enabled: {enabled}");
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Presentation {
     capture: Option<Capture>,

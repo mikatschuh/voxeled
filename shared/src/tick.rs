@@ -36,6 +36,7 @@ pub const LOCAL_PLAYER_ID: usize = 0;
 /// A snapshot containing all live entities.
 #[derive(Debug)]
 pub struct RenderSnapshot {
+    pub tick: usize,
     pub published: Instant,
     pub interval: Duration,
     pub entities: Vec<EntityUpdate>,
@@ -376,6 +377,7 @@ impl TickThread {
                 .collect();
 
             self.owner.render_snapshot_tx.push_latest(RenderSnapshot {
+                tick: self.tick_count,
                 published: Instant::now(),
                 interval,
                 entities,
@@ -769,6 +771,7 @@ mod tests {
                 false,
             );
             tx.push_latest(RenderSnapshot {
+                tick: 0,
                 entities: vec![EntityUpdate {
                     id: LOCAL_PLAYER_ID,
                     path,

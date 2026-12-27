@@ -42,6 +42,8 @@ pub struct Gpu<'a> {
     camera_bind_group: wgpu::BindGroup,
 
     // rendering stuff:
+    #[cfg(target_os = "macos")]
+    next_output: Option<Result<wgpu::SurfaceTexture, wgpu::SurfaceError>>,
     surface: wgpu::Surface<'a>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -72,6 +74,7 @@ pub struct Gpu<'a> {
     mesh_map: HashMap<voxine::ChunkID, ([u64; 6], u64, gpu_allocator::SlotID)>,
     frustum_allocs: voxine::frustum::FrustumAllocations,
     perf_stats: Option<PerformanceStats>,
+    trace: bool,
 }
 
 #[repr(C)]
@@ -367,6 +370,8 @@ impl<'a> Gpu<'a> {
                 label: Some("render target bind group"),
             }),
             render_target_texture: render_target,
+            #[cfg(target_os = "macos")]
+            next_output: None,
             surface,
             queue,
             depth_texture,
@@ -383,6 +388,7 @@ impl<'a> Gpu<'a> {
             camera_buffer,
             vertices_per_face: 4,
             perf_stats: None,
+            trace: std::env::var_os("VOX_TIMING").is_some(),
         }
     }
     /// Reloads the WGSL files and replaces all pipelines on success.
@@ -579,6 +585,10 @@ impl<'a> Gpu<'a> {
         )
     }
 
+    pub fn focal_pixels(&self) -> f32 {
+        self.config.height as f32 * 0.5 / (self.proj.fov * 0.5).tan()
+    }
+
     pub fn aspect_ratio(&self) -> f32 {
         self.proj.aspect
     }
@@ -630,7 +640,7 @@ impl<'a> Gpu<'a> {
                     ],
                     label: Some("render target bind group"),
                 });
-            self.surface.configure(&self.device, &self.config);
+            self.reconfigure();
         }
     }
 
@@ -644,6 +654,9 @@ impl<'a> Gpu<'a> {
     }
 
     pub fn reconfigure(&mut self) {
+        // wgpu requires all textures from the previous configuration to be released.
+        #[cfg(target_os = "macos")]
+        drop(self.next_output.take());
         self.surface.configure(&self.device, &self.config);
     }
 
@@ -706,7 +719,18 @@ impl<'a> Gpu<'a> {
     ///
     pub fn draw(&mut self, frame: Frame<'_>, control_flow: &EventLoopWindowTarget<()>) {
         match self.try_draw(frame) {
-            Ok(_) => {}
+            Ok(()) => {
+                // Metal can block on the next drawable. Wait before returning to
+                // winit so it can dispatch pending input before the next redraw.
+                #[cfg(target_os = "macos")]
+                if self.config.present_mode == wgpu::PresentMode::AutoVsync {
+                    let start = self.trace.then(Instant::now);
+                    self.next_output = Some(self.surface.get_current_texture());
+                    if let Some(start) = start {
+                        println!("prefetch {}", start.elapsed().as_secs_f64() * 1000.);
+                    }
+                }
+            }
             // Reconfigure the surface if it's lost or outdated
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => self.reconfigure(),
             // The system is out of memory, we should probably quit
@@ -725,7 +749,17 @@ impl<'a> Gpu<'a> {
 
     fn try_draw(&mut self, frame: Frame<'_>) -> Result<(), wgpu::SurfaceError> {
         let draw_start = self.perf_stats.as_ref().map(|_| Instant::now());
+        let trace = self.trace;
+        let stamp = || trace.then(Instant::now);
+        let start = stamp();
+        #[cfg(target_os = "macos")]
+        let output = self
+            .next_output
+            .take()
+            .unwrap_or_else(|| self.surface.get_current_texture())?;
+        #[cfg(not(target_os = "macos"))]
         let output = self.surface.get_current_texture()?;
+        let acquired = stamp();
         let output_view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -777,8 +811,22 @@ impl<'a> Gpu<'a> {
         }
 
         // Submit commands to the GPU
-        self.queue.submit(std::iter::once(encoder.finish()));
+        let buffer = encoder.finish();
+        let ready = stamp();
+        self.queue.submit(std::iter::once(buffer));
+        let submitted = stamp();
         output.present(); // Present the frame on screen
+        if let (Some(a), Some(b), Some(c), Some(d)) = (start, acquired, ready, submitted) {
+            let ms = |t: std::time::Duration| t.as_secs_f64() * 1000.;
+            println!(
+                "gpu {:?} {} {} {} {}",
+                self.config.present_mode,
+                ms(b - a),
+                ms(c - b),
+                ms(d - c),
+                ms(d.elapsed())
+            );
+        }
         if let (Some(stats), Some(start)) = (&mut self.perf_stats, draw_start) {
             stats.frames += 1;
             stats.total_draw_time.add(start.elapsed());

@@ -6,6 +6,8 @@ use winit::keyboard::KeyCode;
 use crate::error::InputResult;
 
 pub struct KeyMap {
+    #[cfg(target_os = "macos")]
+    pub raw_mouse_multiplier: f32,
     pub forward: KeyCode,
     pub backwards: KeyCode,
     pub left: KeyCode,
@@ -23,6 +25,8 @@ pub struct KeyMap {
 
 #[derive(Deserialize)]
 struct ReMaps {
+    #[cfg(target_os = "macos")]
+    raw_mouse_multiplier: Option<f32>,
     forward: Option<String>,
     backwards: Option<String>,
     right: Option<String>,
@@ -46,6 +50,8 @@ impl KeyMap {
         let re_maps: ReMaps = serde_json::from_str(&json_settings)?;
 
         Ok(KeyMap {
+            #[cfg(target_os = "macos")]
+            raw_mouse_multiplier: re_maps.raw_mouse_multiplier.unwrap_or(1.0),
             forward: str_to_keycode(re_maps.forward.as_deref().unwrap_or("w"))?,
             backwards: str_to_keycode(re_maps.backwards.as_deref().unwrap_or("s"))?,
             left: str_to_keycode(re_maps.left.as_deref().unwrap_or("a"))?,
