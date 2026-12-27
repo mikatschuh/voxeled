@@ -10,7 +10,7 @@ use tokio::io;
 
 use crate::{
     Chunk, ComposableGenerator, MeshReceiver, MeshSender,
-    camera::{PlayerCamera, PlayerInput},
+    camera::{PlayerCamera, PlayerInput, Rotation},
     chunk::ChunkID,
     config::{ConfigUpdate, TickConfig, WorkerConfig},
     flood_fill::{SphereFiller, chunk_neighbors},
@@ -44,7 +44,8 @@ pub struct RenderSnapshot {
 pub struct EntityUpdate {
     pub id: usize,
     pub path: Trajectory,
-    pub camera: PlayerCamera,
+    pub rot_start: Rotation,
+    pub rot_end: Rotation,
 }
 
 impl Trajectory {
@@ -328,7 +329,8 @@ impl TickThread {
         // Tick entities and submit RenderSnapshot
         if !self.initial_chunk_generation {
             // Collect input from FrameHandle
-            let jumping_entities = self
+            let mut last_rotations = HashMap::new();
+            let jumping_entities: HashSet<usize> = self
                 .owner
                 .input_rx
                 .pop()
@@ -336,18 +338,15 @@ impl TickThread {
                 .into_iter()
                 .flatten()
                 .filter_map(|EntityInputUpdate { id, input }| {
-                    let entity = self
-                        .entities
-                        .live
-                        .get_mut(&id)
-                        .expect("Only sends valid Entity-IDs");
+                    let entity = self.entities.live.get_mut(&id)?;
                     let jump = entity.input.jump_seq != input.jump_seq;
+                    last_rotations.insert(id, entity.input.camera.rot);
                     entity.input = input;
                     jump.then_some(id)
                 })
-                .collect::<HashSet<usize>>();
+                .collect();
 
-            let entities = self
+            let entity_update = self
                 .entities
                 .live
                 .iter_mut()
@@ -365,7 +364,8 @@ impl TickThread {
                     EntityUpdate {
                         id,
                         path,
-                        camera: *camera,
+                        rot_start: last_rotations.remove(&id).unwrap_or(camera.rot),
+                        rot_end: camera.rot,
                     }
                 })
                 .collect();
@@ -374,7 +374,7 @@ impl TickThread {
                 tick: self.tick_count,
                 published: Instant::now(),
                 interval,
-                entities,
+                entities: entity_update,
             });
         }
 
@@ -770,12 +770,14 @@ mod tests {
                 (0.0, 0.0),
                 false,
             );
+            let rotation = test_player(Vec3::ZERO).input.camera.rot;
             tx.push_latest(RenderSnapshot {
                 tick: 0,
                 entities: vec![EntityUpdate {
                     id: 0,
                     path,
-                    camera: test_player(Vec3::ZERO).input.camera,
+                    rot_start: rotation,
+                    rot_end: rotation,
                 }],
                 published,
                 interval,

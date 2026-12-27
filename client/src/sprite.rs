@@ -1,7 +1,13 @@
-use std::time::Instant;
+use std::{
+    f32::consts::{PI, TAU},
+    time::Instant,
+};
 
-use glam::Vec3;
-use voxine::{RenderSnapshot, camera::PlayerCamera};
+use glam::{Vec2, Vec3};
+use voxine::{
+    RenderSnapshot,
+    camera::{PlayerCamera, Rotation},
+};
 
 use crate::{LOCAL_PLAYER_ID, gpu::PlayerSprite};
 
@@ -12,34 +18,49 @@ pub fn sample_sprites(
     detached_camera: Option<&PlayerCamera>,
 ) -> Option<Vec3> {
     sprites.clear();
-    let sample = |entity: &voxine::EntityUpdate| {
-        entity
-            .path
-            .sample_at(now, snapshot.published, snapshot.interval)
-    };
-    let sprite = |pos, camera: &PlayerCamera| PlayerSprite {
-        pos,
-        facing: camera.horizontal_dir(),
-        look: camera.dir(),
-        up: camera.up(),
-    };
+    let elapsed = now.saturating_duration_since(snapshot.published);
+    let alpha = (elapsed.as_secs_f32() / snapshot.interval.as_secs_f32()).min(1.0);
+    let mut local_pos = None;
+    for entity in &snapshot.entities {
+        let pos = entity.path.sample(alpha);
+        let rot = if entity.id == LOCAL_PLAYER_ID {
+            local_pos = Some(pos);
+            let Some(camera) = detached_camera else {
+                continue;
+            };
+            camera.rot
+        } else {
+            interpolate_rotation(entity.rot_start, entity.rot_end, alpha)
+        };
+        sprites.push(PlayerSprite {
+            pos,
+            facing: rot.horizontal_dir(),
+            look: rot.dir,
+            up: rot.up,
+        });
+    }
+    local_pos
+}
 
-    let pos = if let Some(player) = snapshot.entities.iter().find(|e| e.id == LOCAL_PLAYER_ID) {
-        let pos = sample(player);
-        if let Some(camera) = detached_camera {
-            sprites.push(sprite(pos, camera));
-        }
-        Some(pos)
+fn interpolate_rotation(mut start: Rotation, end: Rotation, alpha: f32) -> Rotation {
+    if alpha == 0.0 {
+        return start;
+    }
+    if alpha == 1.0 {
+        return end;
+    }
+
+    // Undo the yaw flip at a pole so the pitch can travel through it.
+    let (yaw, pitch) = if start.inverted != end.inverted {
+        (end.yaw + PI, PI - end.pitch)
     } else {
-        None
+        (end.yaw, end.pitch)
     };
-    sprites.extend(
-        snapshot
-            .entities
-            .iter()
-            .map(|entity| sprite(sample(entity), &entity.camera)),
-    );
-    pos
+    let shortest = |angle: f32| (angle + PI).rem_euclid(TAU) - PI;
+    let delta = Vec2::new(shortest(yaw - start.yaw), shortest(pitch - start.pitch));
+    let sign = if start.inverted { -1.0 } else { 1.0 };
+    start.rotate(delta * (alpha * sign));
+    start
 }
 
 #[cfg(test)]
@@ -48,6 +69,39 @@ mod tests {
 
     use super::*;
     use voxine::{EntityUpdate, physics::Trajectory};
+
+    #[test]
+    fn rotation_takes_the_short_path_across_yaw_wrap_and_poles() {
+        let mut start = Rotation {
+            yaw: 0.0,
+            pitch: 0.0,
+            inverted: false,
+            dir: Vec3::X,
+            up: Vec3::Y,
+        };
+        start.rotate(Vec2::new(PI - 0.1, 0.0));
+        let mut end = start;
+        end.rotate(Vec2::new(0.2, 0.0));
+        assert!(
+            interpolate_rotation(start, end, 0.5)
+                .dir
+                .abs_diff_eq(-Vec3::X, 1e-6)
+        );
+
+        for sign in [-1.0, 1.0] {
+            let mut end = start;
+            end.rotate(Vec2::new(0.0, sign * 2.0));
+            let mut expected = start;
+            expected.rotate(Vec2::new(0.0, sign * 1.8));
+            for rot in [
+                interpolate_rotation(start, end, 0.9),
+                interpolate_rotation(end, start, 0.1),
+            ] {
+                assert!(rot.dir.abs_diff_eq(expected.dir, 1e-6));
+                assert_eq!(rot.up, -Vec3::Y);
+            }
+        }
+    }
 
     #[test]
     fn sprites_follow_the_latest_membership_and_order() {
@@ -62,7 +116,8 @@ mod tests {
         let update = |id, pos: Vec3| EntityUpdate {
             id,
             path: Trajectory::stationary(pos.as_dvec3()),
-            camera,
+            rot_start: camera.rot,
+            rot_end: camera.rot,
         };
         let mut snapshot = RenderSnapshot {
             tick: 0,
@@ -89,11 +144,15 @@ mod tests {
 
         snapshot.entities.swap(1, 2);
         snapshot.entities.push(update(99, -Vec3::X));
-        snapshot.entities[1].camera = PlayerCamera::new(0.7, -0.5, true, &config.camera);
-        sample_sprites(&snapshot, now, &mut sprites, None);
+        snapshot.entities[1].rot_end = PlayerCamera::new(0.8, -0.4, true, &config.camera).rot;
+        sample_sprites(&snapshot, now + snapshot.interval / 4, &mut sprites, None);
         assert_eq!(sprites.len(), 3);
         assert_eq!(sprites[0].pos, Vec3::Z);
-        assert_eq!(sprites[0].look, snapshot.entities[1].camera.dir());
+        assert!(
+            sprites[0]
+                .look
+                .abs_diff_eq(voxine::camera::dir_from_angle(0.2, -0.1), 1e-6)
+        );
         assert_eq!(sprites[2].pos, -Vec3::X);
 
         snapshot.entities.truncate(1);
@@ -102,6 +161,6 @@ mod tests {
         sample_sprites(&snapshot, now, &mut sprites, Some(&camera));
         assert_eq!(sprites.len(), 1);
         assert_eq!(sprites[0].pos, Vec3::ONE);
-        assert_eq!(sprites[0].look, camera.dir());
+        assert_eq!(sprites[0].look, camera.rot.dir);
     }
 }

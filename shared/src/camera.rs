@@ -76,12 +76,17 @@ pub struct PlayerCamera {
     free_cam: bool,
     input_acc: f32, // camera speed
 
-    yaw: f32, // source of truth
-    pitch: f32,
-    inverted: bool,
+    pub rot: Rotation,
+}
 
-    dir: Vec3,
-    up: Vec3,
+#[derive(Debug, Clone, Copy)]
+pub struct Rotation {
+    pub yaw: f32, // source of truth
+    pub pitch: f32,
+    pub inverted: bool,
+
+    pub dir: Vec3,
+    pub up: Vec3,
 }
 
 impl PlayerCamera {
@@ -90,40 +95,32 @@ impl PlayerCamera {
             free_cam,
             input_acc: config.default_input_acc,
 
-            yaw,
-            pitch,
-            inverted: false,
-            dir: Vec3::ZERO,
-            up: Vec3::Y,
+            rot: Rotation {
+                yaw,
+                pitch,
+                inverted: false,
+                dir: Vec3::ZERO,
+                up: Vec3::Y,
+            },
         };
 
-        controller.normalize_angles();
-        controller.update_basis();
+        controller.rot.normalize_angles();
+        controller.rot.update_basis();
         controller
-    }
-
-    /// Rotates the camera by the given angle scaled by camera sensitivity.
-    pub fn rotate(&mut self, angle: Vec2) {
-        let control_sign = self.control_sign();
-        self.yaw += angle.x * control_sign;
-        self.pitch += angle.y * control_sign;
-
-        self.normalize_angles();
-        self.update_basis();
     }
 
     /// Moves the camera relative to its viewing direction.
     fn acceleration(&self, input_vector: Vec3) -> Vec3 {
-        let (yaw_sin, yaw_cos) = self.yaw.sin_cos();
+        let (yaw_sin, yaw_cos) = self.rot.yaw.sin_cos();
         let forward = if self.free_cam {
-            self.dir
+            self.rot.dir
         } else {
             Vec3::new(yaw_cos, 0.0, yaw_sin)
         };
-        let right = (Vec3::new(-yaw_sin, 0.0, yaw_cos) * self.control_sign()).normalize();
+        let right = (Vec3::new(-yaw_sin, 0.0, yaw_cos) * self.rot.control_sign()).normalize();
         let mut direction = forward * input_vector.x + right * input_vector.z;
         if self.free_cam {
-            direction += self.up * input_vector.y;
+            direction += self.rot.up * input_vector.y;
         }
         direction * self.input_acc
     }
@@ -143,23 +140,22 @@ impl PlayerCamera {
     pub fn free_cam(&self) -> bool {
         self.free_cam
     }
+}
+
+impl Rotation {
+    /// Rotates the camera by the given angle scaled by camera sensitivity.
+    pub fn rotate(&mut self, angle: Vec2) {
+        let control_sign = self.control_sign();
+        self.yaw += angle.x * control_sign;
+        self.pitch += angle.y * control_sign;
+
+        self.normalize_angles();
+        self.update_basis();
+    }
 
     pub fn horizontal_dir(&self) -> Vec3 {
         let (sin, cos) = self.yaw.sin_cos();
         Vec3::new(cos, 0., sin)
-    }
-
-    pub fn dir(&self) -> Vec3 {
-        self.dir
-    }
-
-    pub fn up(&self) -> Vec3 {
-        self.up
-    }
-
-    fn update_basis(&mut self) {
-        self.dir = dir_from_angle(self.yaw, self.pitch);
-        self.up = Vec3::Y * self.control_sign();
     }
 
     fn normalize_angles(&mut self) {
@@ -176,6 +172,11 @@ impl PlayerCamera {
         }
 
         self.yaw = wrap_angle(self.yaw);
+    }
+
+    fn update_basis(&mut self) {
+        self.dir = dir_from_angle(self.yaw, self.pitch);
+        self.up = Vec3::Y * self.control_sign();
     }
 
     fn control_sign(&self) -> f32 {

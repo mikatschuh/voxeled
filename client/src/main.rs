@@ -204,7 +204,12 @@ impl EventHandler for FrameThread<'static> {
                             latest.entities.first().filter(|e| e.id == LOCAL_PLAYER_ID)
                     {
                         self.player = Ok(Player {
-                            camera: local.camera,
+                            camera: PlayerCamera::new(
+                                local.rot_end.yaw,
+                                local.rot_end.pitch,
+                                true,
+                                &self.config.camera,
+                            ),
                             camera_detatched: false,
                             jump_seq: 0,
                             snapshot: latest,
@@ -235,7 +240,7 @@ impl EventHandler for FrameThread<'static> {
                 input_frame.turn(self.config.stick_multiplier) * self.config.camera.sensitivity;
 
             if turn != Vec2::ZERO {
-                player.camera.rotate(Vec2::new(turn.x, -turn.y));
+                player.camera.rot.rotate(Vec2::new(turn.x, -turn.y));
             }
             if scroll != 0. {
                 player.camera.update_input_acc(
@@ -302,11 +307,11 @@ impl EventHandler for FrameThread<'static> {
 
         if !player.camera_detatched {
             self.gpu
-                .update_view(View::new(pos, camera.dir(), camera.up()));
+                .update_view(View::new(pos, camera.rot.dir, camera.rot.up));
         }
         let frustum = Frustum {
             cam_pos: pos / 32.,
-            direction: camera.dir(),
+            direction: camera.rot.dir,
             fov: self.config.fov,
             aspect_ratio: self.gpu.aspect_ratio(),
             max_distance: self.config.render_distance / 32.,

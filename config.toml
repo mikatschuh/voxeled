@@ -14,7 +14,7 @@ vsync = "on"
 print-perf = false
 print-tps = true
 print-tps-per = 5
-target-tps = 60
+target-tps = 10
 
 player-starting-pos = [0, 0, 0] # [-17252.209, +4873.935, +8548.131]
 fov = 1.04719755

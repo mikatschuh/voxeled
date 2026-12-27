@@ -40,7 +40,7 @@ impl Timing {
     ) {
         let mouse = std::mem::take(&mut self.mouse);
         let events = std::mem::take(&mut self.events);
-        let dir = camera.dir();
+        let dir = camera.rot.dir;
         let previous_pose = self.pose.replace((pos, dir));
         let RenderSnapshot {
             tick,
@@ -71,7 +71,7 @@ impl Timing {
             - (last - prev_published).min(interval).as_secs_f64();
         self.errors.push((advance - dt.as_secs_f64()) * 1000.);
         if let Some((old_pos, old_dir)) = previous_pose {
-            let right = dir.cross(camera.up()).normalize();
+            let right = dir.cross(camera.rot.up).normalize();
             let up = right.cross(dir);
             let project = |v: Vec3| Vec2::new(v.dot(right), -v.dot(up)) * focal / v.dot(dir);
             let step = pos - old_pos;
