@@ -1,42 +1,44 @@
 use std::time::Instant;
 
 use glam::Vec3;
-use voxine::{LOCAL_PLAYER_ID, RenderSnapshot, camera::PlayerCamera};
+use voxine::{RenderSnapshot, camera::PlayerCamera};
 
-use crate::gpu::PlayerSprite;
+use crate::{LOCAL_PLAYER_ID, gpu::PlayerSprite};
 
 pub fn sample_sprites(
     snapshot: &RenderSnapshot,
     now: Instant,
     sprites: &mut Vec<PlayerSprite>,
     detached_camera: Option<&PlayerCamera>,
-) -> Vec3 {
+) -> Option<Vec3> {
     sprites.clear();
-    let mut entities = snapshot.entities.iter();
     let sample = |entity: &voxine::EntityUpdate| {
         entity
             .path
             .sample_at(now, snapshot.published, snapshot.interval)
     };
-    let player = entities.next().expect("player exists");
-    debug_assert_eq!(player.id, LOCAL_PLAYER_ID);
-    let pos = sample(player);
+    let sprite = |pos, camera: &PlayerCamera| PlayerSprite {
+        pos,
+        facing: camera.horizontal_dir(),
+        look: camera.dir(),
+        up: camera.up(),
+    };
 
-    if let Some(camera) = detached_camera {
-        sprites.push(PlayerSprite {
-            pos,
-            facing: camera.horizontal_dir(),
-            look: camera.dir(),
-            up: camera.up(),
-        });
-    }
-
-    sprites.extend(entities.map(|entity| PlayerSprite {
-        pos: sample(entity),
-        facing: entity.facing,
-        look: entity.look,
-        up: entity.up,
-    }));
+    let pos = if let Some(player) = snapshot.entities.iter().find(|e| e.id == LOCAL_PLAYER_ID) {
+        let pos = sample(player);
+        if let Some(camera) = detached_camera {
+            sprites.push(sprite(pos, camera));
+        }
+        Some(pos)
+    } else {
+        None
+    };
+    sprites.extend(
+        snapshot
+            .entities
+            .iter()
+            .map(|entity| sprite(sample(entity), &entity.camera)),
+    );
     pos
 }
 
@@ -50,12 +52,17 @@ mod tests {
     #[test]
     fn sprites_follow_the_latest_membership_and_order() {
         let now = Instant::now();
+        let (config, _) = ConfigFile::load(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../config.toml")
+                .as_path(),
+        )
+        .unwrap();
+        let camera = PlayerCamera::new(0., 0., true, &config.camera);
         let update = |id, pos: Vec3| EntityUpdate {
             id,
             path: Trajectory::stationary(pos.as_dvec3()),
-            facing: Vec3::Z,
-            look: Vec3::Z,
-            up: Vec3::Y,
+            camera,
         };
         let mut snapshot = RenderSnapshot {
             tick: 0,
@@ -71,7 +78,7 @@ mod tests {
         let mut sprites = Vec::new();
         assert_eq!(
             sample_sprites(&snapshot, now, &mut sprites, None),
-            Vec3::ONE
+            Some(Vec3::ONE)
         );
         assert_eq!(sprites.len(), 3);
         snapshot.entities.remove(2);
@@ -82,23 +89,16 @@ mod tests {
 
         snapshot.entities.swap(1, 2);
         snapshot.entities.push(update(99, -Vec3::X));
-        snapshot.entities[1].look = -Vec3::Y;
+        snapshot.entities[1].camera = PlayerCamera::new(0.7, -0.5, true, &config.camera);
         sample_sprites(&snapshot, now, &mut sprites, None);
         assert_eq!(sprites.len(), 3);
         assert_eq!(sprites[0].pos, Vec3::Z);
-        assert_eq!(sprites[0].look, -Vec3::Y);
+        assert_eq!(sprites[0].look, snapshot.entities[1].camera.dir());
         assert_eq!(sprites[2].pos, -Vec3::X);
 
         snapshot.entities.truncate(1);
         sample_sprites(&snapshot, now, &mut sprites, None);
         assert!(sprites.is_empty());
-        let (config, _) = ConfigFile::load(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../config.toml")
-                .as_path(),
-        )
-        .unwrap();
-        let camera = PlayerCamera::new(0., 0., true, &config.camera);
         sample_sprites(&snapshot, now, &mut sprites, Some(&camera));
         assert_eq!(sprites.len(), 1);
         assert_eq!(sprites[0].pos, Vec3::ONE);

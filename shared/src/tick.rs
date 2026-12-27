@@ -26,12 +26,10 @@ use crate::{
 const MAX_LOD: usize = 16;
 
 pub enum Update {
-    SpawnPlayer,
+    SpawnPlayer { id: usize },
     ConfigUpdate(ConfigUpdate),
     ShutDown,
 }
-
-pub const LOCAL_PLAYER_ID: usize = 0;
 
 /// A snapshot containing all live entities.
 #[derive(Debug)]
@@ -46,9 +44,7 @@ pub struct RenderSnapshot {
 pub struct EntityUpdate {
     pub id: usize,
     pub path: Trajectory,
-    pub facing: Vec3,
-    pub look: Vec3,
-    pub up: Vec3,
+    pub camera: PlayerCamera,
 }
 
 impl Trajectory {
@@ -196,7 +192,7 @@ pub struct TickThread {
 
     starting_player: usize,
     initial_chunk_generation: bool,
-    players_left_to_spawn: usize,
+    players_left_to_spawn: VecDeque<usize>,
 
     submitted_chunks: HashSet<ChunkID>,
     chunks: HashMap<ChunkID, Chunk>,
@@ -250,8 +246,8 @@ impl TickThread {
             pending_worker_config_update: None,
             chunks: HashMap::with_capacity(10_000),
             initial_chunk_generation: true,
-            starting_player: LOCAL_PLAYER_ID,
-            players_left_to_spawn: 0,
+            starting_player: 0, // doesn't matter, we don't have any players yet
+            players_left_to_spawn: VecDeque::new(),
             submitted_chunks: HashSet::with_capacity(10_000),
             collider: HashMap::<IVec3, BitMap3D>::with_capacity(10_000),
             entities: Entities::default(),
@@ -289,7 +285,7 @@ impl TickThread {
             };
             use Update::*;
             match update {
-                SpawnPlayer => self.players_left_to_spawn += 1,
+                SpawnPlayer { id } => self.players_left_to_spawn.push_back(id),
                 ConfigUpdate(update) => {
                     let new_worker_config = WorkerConfig::from(&update);
                     if new_worker_config != WorkerConfig::from(&self.config) {
@@ -369,9 +365,7 @@ impl TickThread {
                     EntityUpdate {
                         id,
                         path,
-                        facing: camera.horizontal_dir(),
-                        look: camera.dir(),
-                        up: camera.up(),
+                        camera: *camera,
                     }
                 })
                 .collect();
@@ -453,7 +447,7 @@ impl TickThread {
     }
 
     fn try_spawning_players(&mut self) {
-        if self.players_left_to_spawn == 0 {
+        if self.players_left_to_spawn.is_empty() {
             return;
         }
         let pos = match spawn_position(self.config.player_starting_pos, &self.collider) {
@@ -469,19 +463,25 @@ impl TickThread {
                 return;
             }
         };
-        while self.players_left_to_spawn > 0 {
+        while let Some(id) = self.players_left_to_spawn.pop_front() {
+            if self.entities.live.is_empty() {
+                self.starting_player = id;
+            }
+
             let body = Body::at(pos);
-            self.entities.spawn(PlayerEntity {
-                input: PlayerInput {
-                    camera: PlayerCamera::new(0.0, 0.0, true, &self.config.camera),
-                    input_vec: Vec3::ZERO,
-                    jump_seq: 0,
+            self.entities.spawn_at_id(
+                id,
+                PlayerEntity {
+                    input: PlayerInput {
+                        camera: PlayerCamera::new(0.0, 0.0, true, &self.config.camera),
+                        input_vec: Vec3::ZERO,
+                        jump_seq: 0,
+                    },
+                    filler: SphereFiller::new(chunk_rounded(&body), 10_000),
+                    retry_chunk: None,
+                    body,
                 },
-                filler: SphereFiller::new(chunk_rounded(&body), 10_000),
-                retry_chunk: None,
-                body,
-            });
-            self.players_left_to_spawn -= 1;
+            );
         }
     }
 }
@@ -740,11 +740,11 @@ mod tests {
     #[test]
     fn despawning_preserves_other_ids() {
         let mut entities = Entities::default();
-        entities.spawn_at_id(LOCAL_PLAYER_ID, test_player(Vec3::ZERO));
+        entities.spawn_at_id(0, test_player(Vec3::ZERO));
         let first = entities.spawn(test_player(Vec3::X));
         let middle = entities.spawn(test_player(Vec3::Y));
         let last = entities.spawn(test_player(Vec3::Z));
-        assert_ne!(first, LOCAL_PLAYER_ID);
+        assert_ne!(first, 0);
         assert_eq!(entities.despawn(middle).unwrap().body.pos(), Vec3::Y);
         let new = entities.spawn(test_player(Vec3::ZERO));
         assert_ne!(new, middle);
@@ -773,11 +773,9 @@ mod tests {
             tx.push_latest(RenderSnapshot {
                 tick: 0,
                 entities: vec![EntityUpdate {
-                    id: LOCAL_PLAYER_ID,
+                    id: 0,
                     path,
-                    facing: Vec3::X,
-                    look: Vec3::X,
-                    up: Vec3::Y,
+                    camera: test_player(Vec3::ZERO).input.camera,
                 }],
                 published,
                 interval,

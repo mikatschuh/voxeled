@@ -12,8 +12,7 @@ use crate::{
     sprite::sample_sprites,
 };
 use voxine::{
-    ComposableGenerator, DeltaTime, EntityInputUpdate, Gen3D, InputSnapshot, LOCAL_PLAYER_ID,
-    Noise, RenderSnapshot,
+    ComposableGenerator, DeltaTime, EntityInputUpdate, Gen3D, InputSnapshot, Noise, RenderSnapshot,
     camera::{PlayerCamera, PlayerInput},
     config::TickConfig,
     frustum::Frustum,
@@ -58,6 +57,7 @@ struct FrameThread<'a> {
     paused: bool,
 }
 
+const LOCAL_PLAYER_ID: usize = 0;
 #[derive(Debug)]
 struct Player {
     camera: PlayerCamera,
@@ -115,7 +115,9 @@ impl EventHandler for FrameThread<'static> {
         let mut tick_handle = voxine::tick_thread(TickConfig::from(&config), world_gen).unwrap();
         let retry_spawning = tick_handle
             .updates_tx
-            .push(voxine::Update::SpawnPlayer)
+            .push(voxine::Update::SpawnPlayer {
+                id: LOCAL_PLAYER_ID,
+            })
             .is_err();
         let state = Self {
             player: Err(retry_spawning),
@@ -185,31 +187,29 @@ impl EventHandler for FrameThread<'static> {
         let player = 'blk: {
             match &mut self.player {
                 Ok(p) => p,
-                Err(false) => {
-                    if let Ok(latest) = self.tick_handle.render_snapshot_rx.pop()
-                        && !latest.entities.is_empty()
+                Err(retry) => {
+                    if *retry {
+                        if self
+                            .tick_handle
+                            .updates_tx
+                            .push(voxine::Update::SpawnPlayer {
+                                id: LOCAL_PLAYER_ID,
+                            })
+                            .is_ok()
+                        {
+                            *retry = false;
+                        }
+                    } else if let Ok(latest) = self.tick_handle.render_snapshot_rx.pop()
+                        && let Some(local) =
+                            latest.entities.first().filter(|e| e.id == LOCAL_PLAYER_ID)
                     {
                         self.player = Ok(Player {
-                            camera: PlayerCamera::new(0., 0., true, &self.config.camera),
+                            camera: local.camera,
                             camera_detatched: false,
                             jump_seq: 0,
                             snapshot: latest,
                         });
                         break 'blk self.player.as_mut().unwrap();
-                    } else {
-                        drop(input_frame);
-                        self.draw_loading_screen(control_flow);
-                        return;
-                    }
-                }
-                Err(true) => {
-                    if self
-                        .tick_handle
-                        .updates_tx
-                        .push(voxine::Update::SpawnPlayer)
-                        .is_ok()
-                    {
-                        self.player = Err(false);
                     }
                     drop(input_frame);
                     self.draw_loading_screen(control_flow);
@@ -283,7 +283,8 @@ impl EventHandler for FrameThread<'static> {
             now,
             &mut self.sprites,
             player.camera_detatched.then_some(camera),
-        );
+        )
+        .expect("Player can't respawn");
         if let Some(timing) = &mut self.timing {
             timing.record(now, &player.snapshot, pos, camera, self.gpu.focal_pixels());
         }
