@@ -274,7 +274,7 @@ impl TickThread {
             config,
         };
 
-        print_info!("setup complete");
+        log::info!("Tick setup complete");
         Ok(state)
     }
 
@@ -429,7 +429,7 @@ impl TickThread {
         if let Some(time_per_print) = self.config.print_tps_per
             && time_elapsed >= time_per_print
         {
-            print_info!(
+            println!(
                 "tps  {}\tqueued-tasks  {}",
                 ((self.tick_count - self.last_tps_print) as f64 / time_elapsed).round() as usize,
                 self.worker_tx.len()
@@ -583,7 +583,7 @@ pub fn tick_thread(
                     break;
                 }
             }
-            print_info!("SHUTDOWN");
+            log::info!("Tick thread shutting down");
             Ok(())
         })?;
 

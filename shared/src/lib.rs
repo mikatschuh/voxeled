@@ -9,9 +9,6 @@ pub mod physics;
 
 mod bitvec;
 mod chunk;
-#[macro_use]
-#[allow(dead_code)]
-mod debug;
 mod flood_fill;
 mod mesh;
 mod meshing;

@@ -76,7 +76,7 @@ fn exclusive_fullscreen(monitor: Option<winit::monitor::MonitorHandle>) -> Fulls
             return Fullscreen::Exclusive(mode);
         }
     }
-    println!("No matching display mode, selecting fullscreen");
+    log::warn!("No matching display mode, selecting fullscreen");
     Fullscreen::Borderless(monitor)
 }
 
@@ -87,7 +87,7 @@ fn report_display(window: &Window) {
             .refresh_rate_millihertz()
             .map(|rate| format!("{:.3} Hz", rate as f64 / 1000.0))
             .unwrap_or_else(|| "unknown refresh rate".into());
-        println!(
+        log::info!(
             "Display: {}x{}, {refresh}, {}x scale",
             size.width,
             size.height,
@@ -101,7 +101,7 @@ fn request_window_mode(
     requested: WindowMode,
     #[cfg(target_os = "macos")] presentation: &mut macos::Presentation,
 ) {
-    println!("Window mode requested: {requested:?}");
+    log::info!("Window mode requested: {requested:?}");
     #[cfg(target_os = "macos")]
     presentation.request(window, requested);
     #[cfg(not(target_os = "macos"))]

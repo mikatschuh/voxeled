@@ -1,7 +1,5 @@
 use std::time::Instant;
 
-use voxine::print_info;
-
 #[derive(Default)]
 pub struct TimingAccumulator {
     total: f64,
@@ -74,7 +72,7 @@ impl PerformanceStats {
             .unwrap_or(0);
         let faces_per_second = self.visible_faces as f64 / seconds;
 
-        print_info!(
+        println!(
             "perf fps:{:.1} faces/frame:{} chunks/frame:{} faces/chunk:{} faces/s:{:.0} draw_ms:{:.3}/{:.3} main:{:.3} mesh_updates:{}",
             fps,
             avg_visible_faces,

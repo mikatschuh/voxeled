@@ -73,7 +73,7 @@ impl Capture {
             let previous_level: isize = msg_send![native, level];
             let error = CGDisplayCapture(display);
             if error != 0 {
-                eprintln!("CGDisplayCapture failed ({error})");
+                log::warn!("CGDisplayCapture failed ({error})");
                 return None;
             }
             let capture = Self {
@@ -86,10 +86,10 @@ impl Capture {
             let _: () = msg_send![native, setLevel: level];
             let actual: isize = msg_send![native, level];
             if actual != level || screen.display_mode()?.mode_id() != mode.mode_id() {
-                eprintln!("Window level or display mode changed during capture");
+                log::warn!("Window level or display mode changed during capture");
                 return None;
             }
-            println!(
+            log::info!(
                 "Exclusive display captured: mode {}, {}x{} logical, {}x{} pixels",
                 mode.mode_id(),
                 mode.width(),
@@ -122,7 +122,7 @@ impl Capture {
                 }
                 *slot = Self::acquire(window, id);
                 if slot.is_none() {
-                    eprintln!("Exclusive capture unavailable, keeping desktop fullscreen");
+                    log::warn!("Exclusive capture unavailable, keeping desktop fullscreen");
                     return false;
                 }
             }
@@ -137,9 +137,9 @@ impl Drop for Capture {
         unsafe {
             let error = CGDisplayRelease(self.display);
             if error != 0 {
-                eprintln!("CGDisplayRelease failed ({error})");
+                log::error!("CGDisplayRelease failed ({error})");
             } else {
-                println!("Exclusive display released");
+                log::info!("Exclusive display released");
             }
             let _: () = msg_send![ns_window(self.window), setLevel: self.previous_level];
         }

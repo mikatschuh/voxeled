@@ -61,7 +61,7 @@ impl InputEvents {
             input_map: InputMap::default(),
             #[cfg(target_os = "macos")]
             mouse_wheel: wheel::MouseWheel::open()
-                .map_err(|error| eprintln!("{error}"))
+                .inspect_err(|error| log::warn!("{error}"))
                 .ok(),
 
             gilrs: Gilrs::new().expect("Gilrs"),

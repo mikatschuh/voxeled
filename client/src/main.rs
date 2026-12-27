@@ -28,7 +28,10 @@ mod hot_reload;
 mod sprite;
 
 fn main() {
-    env_logger::init(); // this logs error messages
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("warn,client=info,voxine=info"),
+    )
+    .init();
     make_window::<FrameThread>();
 }
 

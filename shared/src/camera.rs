@@ -133,7 +133,7 @@ impl PlayerCamera {
 
         self.input_acc = self.input_acc.clamp(min, max);
 
-        log::info!("new speed: {}", self.input_acc);
+        println!("new speed: {}", self.input_acc);
     }
 
     pub fn toggle_free_cam(&mut self) {

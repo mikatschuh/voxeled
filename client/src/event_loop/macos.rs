@@ -190,7 +190,7 @@ fn prepare_desktop_window(window: &Window) -> WindowedState {
 
 fn enter_desktop_fullscreen(window: &Window) {
     if !window.set_simple_fullscreen(true) {
-        eprintln!("Could not enter desktop fullscreen");
+        log::warn!("Could not enter desktop fullscreen");
         return;
     }
     // Simple fullscreen uses auto-hide, which reveals the bars at screen edges.
