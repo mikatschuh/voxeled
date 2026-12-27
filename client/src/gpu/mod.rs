@@ -23,7 +23,6 @@ mod sprite;
 pub use sprite::PlayerSprite;
 mod texture;
 pub mod texture_set;
-pub mod window;
 
 pub use shader::ShaderReloadError;
 pub(crate) use shader::ShaderSettings;
@@ -144,7 +143,15 @@ impl<'a> Gpu<'a> {
             width: size.width,
             height: size.height,
             present_mode: config.vsync.into(),
-            alpha_mode: surface_caps.alpha_modes[0],
+            // An opaque CAMetalLayer lets macOS use direct-to-display in fullscreen.
+            alpha_mode: if surface_caps
+                .alpha_modes
+                .contains(&wgpu::CompositeAlphaMode::Opaque)
+            {
+                wgpu::CompositeAlphaMode::Opaque
+            } else {
+                surface_caps.alpha_modes[0]
+            },
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
@@ -570,6 +577,10 @@ impl<'a> Gpu<'a> {
                 "post_processing",
             ),
         )
+    }
+
+    pub fn aspect_ratio(&self) -> f32 {
+        self.proj.aspect
     }
 
     /// Resizes the window.

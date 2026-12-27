@@ -1,13 +1,13 @@
-use std::{sync::Arc, time::Instant};
+use std::time::Instant;
 
 use glam::{DVec3, Vec2, Vec3};
 use input::InputEvents;
-use winit::{dpi::PhysicalSize, event::Event, event_loop::EventLoopWindowTarget};
+use winit::{dpi::PhysicalSize, event::Event, event_loop::EventLoopWindowTarget, window::Window};
 
 use crate::{
-    config::{Config, ConfigFile},
-    event_loop::{EventHandler, make_window},
-    gpu::{PlayerSprite, projection::View, window::Window},
+    config::{Config, ConfigFile, WindowMode},
+    event_loop::{EventHandler, build_window, make_window, set_cursor_captured},
+    gpu::{PlayerSprite, projection::View},
     hot_reload::HotReload,
     sprite::sample_sprites,
 };
@@ -62,12 +62,13 @@ struct Player {
     camera_detatched: bool,
 }
 
-impl EventHandler<'static> for FrameThread<'static> {
-    fn new(window: &'static winit::window::Window) -> Self {
+impl EventHandler for FrameThread<'static> {
+    fn new(target: &EventLoopWindowTarget<()>) -> (&'static Window, Self) {
         let root = std::env::current_dir().expect("working directory");
         let hot_reload = HotReload::new(&root).expect("start hot reload watcher");
         let (config, config_hash) =
             ConfigFile::load(hot_reload.config_path()).expect("load startup config");
+        let window = build_window(target, config.window_mode);
 
         let delta_time = DeltaTime::new();
         let input_event_filter = InputEvents::new().expect("input event filter");
@@ -112,7 +113,7 @@ impl EventHandler<'static> for FrameThread<'static> {
             .updates_tx
             .push(voxine::Update::SpawnPlayer)
             .is_err();
-        Self {
+        let state = Self {
             player: Err(retry_spawning),
             sprites: Vec::new(),
 
@@ -129,7 +130,12 @@ impl EventHandler<'static> for FrameThread<'static> {
             paused: false,
             delta_time,
             config,
-        }
+        };
+        (window, state)
+    }
+
+    fn window_mode(&self) -> WindowMode {
+        self.config.window_mode
     }
 
     fn handle_event(&mut self, event: &Event<()>, own_window_id: winit::window::WindowId) {
@@ -138,7 +144,8 @@ impl EventHandler<'static> for FrameThread<'static> {
 
     fn draw_frame(
         &mut self,
-        window: &mut Window<'static>,
+        window: &Window,
+        focused: bool,
         control_flow: &EventLoopWindowTarget<()>,
     ) {
         self.delta_time.update();
@@ -154,15 +161,13 @@ impl EventHandler<'static> for FrameThread<'static> {
                 .update_mesh(mesh_update_rx, self.config.gpu_mesh_upload_time);
         }
 
-        let input_frame = self
-            .input_events
-            .start_frame(delta_seconds, window.focused());
+        let input_frame = self.input_events.start_frame(delta_seconds, focused);
         let input_map = input_frame.input_map();
 
-        if input_map.pause && window.focused() {
+        if input_map.pause && focused {
             self.paused = !self.paused;
             input_frame.set_mouse_wheel_active(!self.paused);
-            window.set_cursor_captured(window.focused() && !self.paused);
+            set_cursor_captured(window, !self.paused);
         }
 
         let player = 'blk: {
@@ -200,7 +205,7 @@ impl EventHandler<'static> for FrameThread<'static> {
                 }
             }
         };
-        let accept_input = !self.paused && window.focused();
+        let accept_input = !self.paused && focused;
         let (input_vec, print_status) = if accept_input {
             if input_map.free_cam {
                 player.camera.toggle_free_cam();
@@ -285,7 +290,7 @@ impl EventHandler<'static> for FrameThread<'static> {
             cam_pos: pos / 32.,
             direction: camera.dir(),
             fov: self.config.fov,
-            aspect_ratio: window.aspect_ratio,
+            aspect_ratio: self.gpu.aspect_ratio(),
             max_distance: self.config.render_distance / 32.,
             full_detail_range: self.config.full_detail_distance / 32.,
         };
@@ -300,11 +305,11 @@ impl EventHandler<'static> for FrameThread<'static> {
         self.gpu.reconfigure();
     }
 
-    fn window_focus_changed(&mut self, window: &Window<'static>) {
+    fn window_focus_changed(&mut self, window: &Window, focused: bool) {
         self.input_events
-            .set_mouse_wheel_active(window.focused() && !self.paused);
-        window.set_cursor_captured(window.focused() && !self.paused);
-        if !window.focused() {
+            .set_mouse_wheel_active(focused && !self.paused);
+        set_cursor_captured(window, focused && !self.paused);
+        if !focused {
             self.paused = true;
             self.input_events.clear_input();
         }

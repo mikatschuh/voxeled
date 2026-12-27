@@ -2,74 +2,183 @@ use winit::{
     dpi::PhysicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop, EventLoopWindowTarget},
-    window::{WindowBuilder, WindowId},
+    window::{CursorGrabMode, Window, WindowBuilder, WindowId},
 };
 
-use crate::gpu::window::Window;
+use crate::config::WindowMode;
+#[cfg(not(target_os = "macos"))]
+use winit::window::Fullscreen;
 
-pub trait EventHandler<'a> {
-    fn new(window: &'a winit::window::Window) -> Self;
+pub trait EventHandler {
+    fn new(target: &EventLoopWindowTarget<()>) -> (&'static Window, Self);
+    fn window_mode(&self) -> WindowMode;
 
     fn handle_event(&mut self, event: &Event<()>, own_window_id: WindowId);
 
-    fn draw_frame(&mut self, window: &mut Window<'a>, control_flow: &EventLoopWindowTarget<()>);
+    fn draw_frame(
+        &mut self,
+        window: &Window,
+        focused: bool,
+        control_flow: &EventLoopWindowTarget<()>,
+    );
 
     fn reconfigure(&mut self);
-    fn window_focus_changed(&mut self, window: &Window<'a>);
+    fn window_focus_changed(&mut self, window: &Window, focused: bool);
     fn resize_window(&mut self, new_size: PhysicalSize<u32>);
 }
 
-pub fn make_window<E: EventHandler<'static>>() {
+#[cfg(target_os = "macos")]
+mod macos;
+
+pub fn build_window(target: &EventLoopWindowTarget<()>, mode: WindowMode) -> &'static Window {
+    let mut builder = WindowBuilder::new()
+        .with_title("Voxeled")
+        .with_transparent(false);
+    if mode == WindowMode::Windowed {
+        builder = builder.with_inner_size(PhysicalSize::new(2000, 2000));
+    }
+    #[cfg(target_os = "macos")]
+    if mode == WindowMode::Exclusive {
+        // Set the Space policy before AppKit first orders the window onscreen.
+        builder = builder.with_visible(false);
+    }
+    let window = builder.build(target).expect("create window");
+    set_cursor_captured(&window, window.has_focus());
+    Box::leak(Box::new(window))
+}
+
+pub fn set_cursor_captured(window: &Window, captured: bool) {
+    let mode = if captured {
+        CursorGrabMode::Locked
+    } else {
+        CursorGrabMode::None
+    };
+    window.set_cursor_grab(mode).expect("set cursor grab");
+    window.set_cursor_visible(!captured);
+
+    // On refocus winit may already cache the cursor as visible. Reset the
+    // icon to force AppKit to refresh its cursor rectangles.
+    #[cfg(target_os = "macos")]
+    if !captured && window.has_focus() {
+        window.set_cursor_icon(winit::window::CursorIcon::Default);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn exclusive_fullscreen(monitor: Option<winit::monitor::MonitorHandle>) -> Fullscreen {
+    if let Some(display) = &monitor {
+        let size = display.size();
+        if let Some(mode) = display
+            .video_modes()
+            .filter(|mode| mode.size() == size)
+            .max_by_key(|mode| (mode.refresh_rate_millihertz(), mode.bit_depth()))
+        {
+            return Fullscreen::Exclusive(mode);
+        }
+    }
+    println!("No matching display mode, selecting fullscreen");
+    Fullscreen::Borderless(monitor)
+}
+
+fn report_display(window: &Window) {
+    if let Some(display) = window.current_monitor() {
+        let size = display.size();
+        let refresh = display
+            .refresh_rate_millihertz()
+            .map(|rate| format!("{:.3} Hz", rate as f64 / 1000.0))
+            .unwrap_or_else(|| "unknown refresh rate".into());
+        println!(
+            "Display: {}x{}, {refresh}, {}x scale",
+            size.width,
+            size.height,
+            display.scale_factor()
+        );
+    }
+}
+
+fn request_window_mode(
+    window: &Window,
+    requested: WindowMode,
+    #[cfg(target_os = "macos")] presentation: &mut macos::Presentation,
+) {
+    println!("Window mode requested: {requested:?}");
+    #[cfg(target_os = "macos")]
+    presentation.request(window, requested);
+    #[cfg(not(target_os = "macos"))]
+    window.set_fullscreen(match requested {
+        WindowMode::Windowed => None,
+        WindowMode::Fullscreen => Some(Fullscreen::Borderless(window.current_monitor())),
+        WindowMode::Exclusive => Some(exclusive_fullscreen(window.current_monitor())),
+    });
+    report_display(window);
+}
+
+pub fn make_window<E: EventHandler>() {
     let event_loop = EventLoop::new().unwrap();
-    let window = Box::new(
-        WindowBuilder::new()
-            .with_title("Voxeled")
-            .with_inner_size(PhysicalSize::<u32> {
-                width: 2000,
-                height: 2000,
-            }) // this is the window configuration
-            .build(&event_loop)
-            .expect("window"),
-    );
-    let window: &'static winit::window::Window = Box::leak(window);
+    let (window, mut handler) = E::new(&event_loop);
+    // Keep focus in event order so capture can detect a genuine focus transition.
+    let mut focused = window.has_focus();
+    #[cfg(target_os = "macos")]
+    let mut presentation = macos::Presentation::default();
 
-    let mut event_handler = E::new(window);
-
-    let mut window = Window::from(window);
-
-    event_loop // main event loop
-        .run(|event, control_flow| match event {
-            Event::WindowEvent { event, window_id } if window_id == window.id() => match event {
-                WindowEvent::Occluded(occluded) => {
-                    match occluded {
-                        true => control_flow.set_control_flow(ControlFlow::Wait),
-                        false => {
-                            control_flow.set_control_flow(ControlFlow::Poll);
-                        }
+    event_loop
+        .run(|event, target| match event {
+            Event::Resumed => request_window_mode(
+                window,
+                handler.window_mode(),
+                #[cfg(target_os = "macos")]
+                &mut presentation,
+            ),
+            Event::WindowEvent { event, window_id } if window_id == window.id() => {
+                #[cfg(target_os = "macos")]
+                presentation.handle_event(window, &event, focused);
+                match event {
+                    WindowEvent::Occluded(occluded) => {
+                        target.set_control_flow(if occluded {
+                            ControlFlow::Wait
+                        } else {
+                            ControlFlow::Poll
+                        });
+                        handler.reconfigure();
                     }
-                    event_handler.reconfigure();
+                    WindowEvent::Focused(has_focus) => {
+                        focused = has_focus;
+                        handler.window_focus_changed(window, focused);
+                    }
+                    WindowEvent::CloseRequested => target.exit(),
+                    WindowEvent::Resized(size) => handler.resize_window(size),
+                    WindowEvent::RedrawRequested => {
+                        let previous = handler.window_mode();
+                        handler.draw_frame(window, focused, target);
+                        let requested = handler.window_mode();
+                        if requested != previous {
+                            request_window_mode(
+                                window,
+                                requested,
+                                #[cfg(target_os = "macos")]
+                                &mut presentation,
+                            );
+                        }
+                        #[cfg(target_os = "macos")]
+                        presentation.after_draw(window, requested, focused);
+                        window.request_redraw();
+                    }
+                    _ if focused => {
+                        handler.handle_event(&Event::WindowEvent { event, window_id }, window_id)
+                    }
+                    _ => {}
                 }
-                WindowEvent::Focused(focused) => {
-                    window.set_focus(focused);
-                    event_handler.window_focus_changed(&window);
+            }
+            Event::LoopExiting => {
+                #[cfg(target_os = "macos")]
+                presentation.release();
+                #[cfg(not(target_os = "macos"))]
+                if matches!(window.fullscreen(), Some(Fullscreen::Exclusive(_))) {
+                    window.set_fullscreen(None);
                 }
-                WindowEvent::CloseRequested => control_flow.exit(),
-                WindowEvent::Resized(physical_size) => {
-                    window.resize(physical_size);
-                    event_handler.resize_window(physical_size)
-                }
-
-                WindowEvent::RedrawRequested => {
-                    event_handler.draw_frame(&mut window, control_flow);
-                    window.request_redraw();
-                }
-                _ if window.focused() => {
-                    event_handler.handle_event(&Event::WindowEvent { event, window_id }, window_id);
-                }
-                _ => {}
-            },
-            Event::Suspended => control_flow.exit(),
-            _ if window.focused() => event_handler.handle_event(&event, window.id()),
+            }
+            Event::Suspended => target.exit(),
+            _ if focused => handler.handle_event(&event, window.id()),
             _ => {}
         })
         .expect("event loop failed");

@@ -375,8 +375,10 @@ name = "client"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "block2",
  "bytemuck",
  "colored",
+ "core-graphics",
  "env_logger",
  "glam",
  "image",
@@ -386,8 +388,10 @@ dependencies = [
  "notify",
  "num",
  "num_cpus",
+ "objc2",
  "pollster",
  "rand",
+ "raw-window-handle 0.5.2",
  "rtrb",
  "serde",
  "serde_json",

@@ -4,6 +4,15 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use voxine::{camera::CameraConfig, config::TickConfig};
 
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowMode {
+    Windowed,
+    Fullscreen,
+    #[default]
+    Exclusive,
+}
+
 #[derive(Deserialize, Serialize, Clone, Copy, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Vsync {
@@ -35,6 +44,8 @@ pub struct ConfigFile {
 
     pub camera: CameraConfig,
 
+    #[serde(default)]
+    pub window_mode: WindowMode,
     pub vsync: Vsync,
     pub print_perf: bool,
     pub gpu_mesh_upload_time: f64,
@@ -67,6 +78,7 @@ pub struct Config {
     pub target_tps: f64,
 
     pub camera: CameraConfig,
+    pub window_mode: WindowMode,
     pub vsync: Vsync,
     pub print_perf: bool,
     pub gpu_mesh_upload_time: f64,
@@ -107,6 +119,7 @@ pub struct BootConfig {
 }
 
 pub struct LiveConfig {
+    pub window_mode: WindowMode,
     pub full_detail_distance: f32,
     pub full_detail_generation_distance: f32,
     pub task_cancelation_lod_threshold: voxine::Lod,
@@ -124,6 +137,7 @@ pub struct LiveConfig {
     pub stick_multiplier: Vec2,
 }
 
+#[derive(Debug)]
 pub struct Error {
     msg: String,
 }
@@ -180,6 +194,7 @@ impl ConfigFile {
             target_tps: self.target_tps,
 
             camera: self.camera,
+            window_mode: self.window_mode,
             vsync: self.vsync,
             print_perf: self.print_perf,
             gpu_mesh_upload_time: self.gpu_mesh_upload_time,
@@ -227,6 +242,7 @@ impl From<&Config> for BootConfig {
 impl From<&Config> for LiveConfig {
     fn from(value: &Config) -> Self {
         LiveConfig {
+            window_mode: value.window_mode,
             full_detail_distance: value.full_detail_distance,
             full_detail_generation_distance: value.full_detail_generation_distance,
             task_cancelation_lod_threshold: value.task_cancelation_lod_threshold,
@@ -289,6 +305,7 @@ impl From<&LiveConfig> for voxine::config::ConfigUpdate {
 impl Config {
     pub fn update(&mut self, update: LiveConfig) {
         let LiveConfig {
+            window_mode,
             full_detail_distance,
             full_detail_generation_distance,
             task_cancelation_lod_threshold,
@@ -311,11 +328,36 @@ impl Config {
         self.print_tps_per = print_tps_per;
         self.target_tps = target_tps;
         self.camera = camera;
+        self.window_mode = window_mode;
         self.vsync = vsync;
         self.print_perf = print_perf;
         self.gpu_mesh_upload_time = gpu_mesh_upload_time;
         self.gui_scale = gui_scale;
         self.stick_multiplier = stick_multiplier;
         self.gamepad_scrolling_multiplier = gamepad_scrolling_multiplier;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_mode_changes_without_restart() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config.toml");
+        let mut file: ConfigFile = toml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        let mut current = file.clone().check().unwrap();
+        let startup = BootConfig::from(&current);
+        for mode in [
+            WindowMode::Fullscreen,
+            WindowMode::Exclusive,
+            WindowMode::Windowed,
+        ] {
+            file.window_mode = mode;
+            let next = file.clone().check().unwrap();
+            assert!(startup == BootConfig::from(&next));
+            current.update(LiveConfig::from(&next));
+            assert_eq!(current.window_mode, mode);
+        }
     }
 }

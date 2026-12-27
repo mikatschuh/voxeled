@@ -129,11 +129,13 @@ impl FrameThread<'_> {
 
                                 self.pending_config_update = Some(new_config);
                             }
-                            Err(error) => log::warn!("Reloading {}: {error}", path.display()),
+                            Err(error) => {
+                                log::error!("Could not reload {}: {error}", path.display())
+                            }
                         }
                     }
                 }
-                Err(error) => log::warn!("Reloading {}: {error}", path.display()),
+                Err(error) => log::error!("Could not reload {}: {error}", path.display()),
             }
         }
 
