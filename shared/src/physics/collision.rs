@@ -165,6 +165,7 @@ mod test {
         let collider = HashMap::from([
             (IVec3::new(-1, 0, -1), negative_chunk),
             (IVec3::new(-1, 0, 0), positive_chunk),
+            (IVec3::ZERO, [[0; 32]; 32]),
         ]);
 
         assert!(collider.solid_at(IVec3::new(-1, 2, -1)));
