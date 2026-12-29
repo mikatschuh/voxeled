@@ -37,9 +37,17 @@ impl WorkerSPMC {
         Ok(())
     }
 
-    pub fn try_submit_task(&mut self, chunk: ChunkID, task: Task) -> bool {
-        let bucket = bucket(chunk, self.queues.len());
-        self.queues[bucket][chunk.lod as usize].push(task).is_ok()
+    pub fn try_submit_task(&mut self, chunk: ChunkID, mut task: Task) -> bool {
+        let preferred = bucket(chunk, self.queues.len());
+        let (before, from_preferred) = self.queues.split_at_mut(preferred);
+        // Start at the preferred worker and wrap around once, preserving LOD priority.
+        for queues in from_preferred.iter_mut().chain(before) {
+            match queues[chunk.lod as usize].push(task) {
+                Ok(()) => return true,
+                Err(rtrb::PushError::Full(rejected)) => task = rejected,
+            }
+        }
+        false
     }
 
     pub fn len(&self) -> usize {
@@ -84,4 +92,29 @@ pub fn bucket(chunk: ChunkID, values: usize) -> WorkerID {
 
     let shift = (h % values) as i32;
     ((base + shift).rem_euclid(n)) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_preferred_queue_wraps_to_another_worker_at_the_same_lod() {
+        let mut workers = WorkerSPMC::new();
+        let first = workers.add_task_queues(1, 2);
+        let last = workers.add_task_queues(1, 2);
+        let chunk = ChunkID::new(1, glam::IVec3::X);
+        assert_eq!(bucket(chunk, 2), 1);
+        let task = || Task::GenerateChunk {
+            chunk,
+            neighbors: Box::default(),
+        };
+
+        assert!(workers.try_submit_task(chunk, task()));
+        assert!(!last[1].is_empty());
+        assert!(workers.try_submit_task(chunk, task()));
+        assert!(!first[1].is_empty());
+        assert!(!workers.try_submit_task(chunk, task()));
+        assert!(first[0].is_empty() && last[0].is_empty());
+    }
 }

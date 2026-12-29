@@ -120,9 +120,6 @@ impl Entities {
     }
 
     /// Generates chunk generation tasks by fairly distributing time to every players filler.
-    /// # Returns
-    /// - `true` when everyone was able to add all of their tasks
-    /// - When there are no players it always returns `false`
     fn generate_chunks(
         &mut self,
         last_positions: &HashMap<usize, Vec3>,
@@ -151,7 +148,6 @@ impl Entities {
             fillers.rotate_left(index);
         }
 
-        let mut first_blocked = None;
         while let Some((id, center, player)) = fillers.pop_front() {
             if !has_time() {
                 *starting_player = id;
@@ -165,18 +161,14 @@ impl Entities {
             if let Some(chunk) = chunk
                 && !submit(chunk)
             {
-                // Leave this player out until next tick. Other workers may have room.
+                // Every worker rejected this LOD. Retry here next tick.
                 player.retry_chunk = Some(chunk);
-                first_blocked.get_or_insert(id);
-                continue;
+                *starting_player = id;
+                return;
             }
             if !player.filler.candidates.is_empty() {
                 fillers.push_back((id, center, player));
             }
-        }
-
-        if let Some(id) = first_blocked {
-            *starting_player = id;
         }
     }
 }
@@ -720,9 +712,23 @@ mod tests {
                 chunk != retry
             },
         );
-        assert_eq!(attempts[0], retry);
-        assert!(attempts.len() > 1);
+        assert_eq!(attempts, [retry]);
         assert_eq!(entities.live[&start].retry_chunk, Some(retry));
+
+        attempts.clear();
+        entities.generate_chunks(
+            &positions,
+            &mut start,
+            4.,
+            1.,
+            || true,
+            |chunk| {
+                attempts.push(chunk);
+                true
+            },
+        );
+        assert!(attempts.starts_with(&[retry, ChunkID::from_pos(Vec3::Z * 10., 0)]));
+        assert_eq!(entities.live[&start].retry_chunk, None);
     }
 
     #[test]
