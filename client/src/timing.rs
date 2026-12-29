@@ -7,7 +7,7 @@ pub struct Timing {
     pose: Option<(Vec3, Vec3)>,
     events: usize,
     mouse: Vec2,
-    previous: Option<(Instant, usize, Instant, Duration)>,
+    previous: Option<(Instant, usize, Instant, Duration, f32)>,
     frames: Vec<f64>,
     publications: Vec<f64>,
     errors: Vec<f64>,
@@ -34,6 +34,7 @@ impl Timing {
         &mut self,
         now: Instant,
         snapshot: &RenderSnapshot,
+        alpha: f32,
         pos: Vec3,
         camera: &PlayerCamera,
         focal: f32,
@@ -48,9 +49,9 @@ impl Timing {
             interval,
             ..
         } = *snapshot;
-        let age = now.duration_since(published);
-        let Some((last, prev_tick, prev_published, prev_interval)) =
-            self.previous.replace((now, tick, published, interval))
+        let Some((last, prev_tick, prev_published, prev_interval, prev_alpha)) = self
+            .previous
+            .replace((now, tick, published, interval, alpha))
         else {
             return;
         };
@@ -64,11 +65,11 @@ impl Timing {
                 .push((published - prev_published).as_secs_f64() * 1000.);
         }
         self.skipped += ticks.saturating_sub(1);
-        self.clamped += usize::from(age >= interval);
+        self.clamped += usize::from(alpha >= 1.0);
         // Compare progress along the sampled trajectories to wall time, including
         // partial ticks on both ends and any snapshots the renderer missed.
-        let advance = interval.as_secs_f64() * ticks as f64 + age.min(interval).as_secs_f64()
-            - (last - prev_published).min(interval).as_secs_f64();
+        let advance =
+            interval.as_secs_f64() * (ticks as f64 + f64::from(alpha) - f64::from(prev_alpha));
         self.errors.push((advance - dt.as_secs_f64()) * 1000.);
         if let Some((old_pos, old_dir)) = previous_pose {
             let right = dir.cross(camera.rot.up).normalize();

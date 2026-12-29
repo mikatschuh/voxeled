@@ -15,45 +15,85 @@ const MAX_POINTS: usize = 2 + 4 * MAX_CONTACTS_PER_STEP;
 
 #[derive(Clone, Debug)]
 pub struct Trajectory {
-    points: arrayvec::ArrayVec<(f32, DVec3), MAX_POINTS>,
+    points: arrayvec::ArrayVec<Point, MAX_POINTS>,
+}
+
+#[derive(Clone, Debug)]
+struct Point {
+    time: f32,
+    pos: DVec3,
+    // Rates of progress along the incoming segment, relative to uniform motion.
+    rates: [f32; 2],
 }
 
 impl Trajectory {
     pub fn stationary(pos: DVec3) -> Self {
         let mut points = arrayvec::ArrayVec::new();
-        points.push((0.0, pos));
+        points.push(Point {
+            time: 0.0,
+            pos,
+            rates: [1.0; 2],
+        });
         Self { points }
     }
 
     pub fn sample(&self, alpha: f32) -> Vec3 {
         let alpha = alpha.clamp(0.0, 1.0);
-        let mut prev = self.points[0];
-        for &(time, pos) in &self.points[1..] {
-            if alpha < time {
-                let fraction = (alpha - prev.0) / (time - prev.0);
-                return prev.1.lerp(pos, f64::from(fraction)).as_vec3();
+        let mut prev = &self.points[0];
+        for point in &self.points[1..] {
+            if alpha < point.time {
+                let t = f64::from((alpha - prev.time) / (point.time - prev.time));
+                // Hermite interpolates only progress along the collision sweep.
+                let [start, end] = point.rates.map(f64::from);
+                let progress = t + t * (1.0 - t) * ((1.0 - t) * (start - 1.0) + t * (1.0 - end));
+                return prev.pos.lerp(point.pos, progress.clamp(0.0, 1.0)).as_vec3();
             }
-            prev = (time, pos);
+            prev = point;
         }
-        prev.1.as_vec3()
+        prev.pos.as_vec3()
+    }
+
+    fn motion(&mut self, time: f32, pos: DVec3, duration: f32, start: Vec3, end: Vec3) {
+        let chord = pos - self.points.last().unwrap().pos;
+        let length_squared = chord.length_squared();
+        let rates = if length_squared > 0.0 {
+            // Project endpoint velocities onto the sweep. Slopes in [0, 3]
+            // keep the unit Hermite cubic monotone even near a reversal.
+            [start, end].map(|v| {
+                (v.as_dvec3().dot(chord) * f64::from(duration) / length_squared).clamp(0.0, 3.0)
+                    as f32
+            })
+        } else {
+            [1.0; 2]
+        };
+        self.points.push(Point { time, pos, rates });
     }
 
     // Only the forward sweep consumes simulation time. Share its visual time
     // across the three accepted sweeps at constant speed along the path.
     fn climb(&mut self, step: &StepUp, end: f32) {
-        let (start, pos) = *self.points.last().unwrap();
+        let &Point {
+            time: start, pos, ..
+        } = self.points.last().unwrap();
         let lift = pos.distance(step.raised);
         let across = step.raised.distance(step.forward);
         let down = step.forward.distance(step.landing);
         let duration = end - start;
         let total = lift + across + down;
-        self.points
-            .push((start + duration * (lift / total) as f32, step.raised));
-        self.points.push((
-            (start + duration * ((lift + across) / total) as f32).min(end),
-            step.forward,
-        ));
-        self.points.push((end, step.landing));
+        for (time, pos) in [
+            (start + duration * (lift / total) as f32, step.raised),
+            (
+                (start + duration * ((lift + across) / total) as f32).min(end),
+                step.forward,
+            ),
+            (end, step.landing),
+        ] {
+            self.points.push(Point {
+                time,
+                pos,
+                rates: [1.0; 2],
+            });
+        }
     }
 }
 
@@ -292,11 +332,12 @@ impl Body {
             }
             let Some(hit) = event else {
                 self.pos += displacement.as_dvec3();
+                path.motion(1.0, self.pos, remaining, self.velocity, end_velocity);
                 self.velocity = end_velocity;
-                remaining = 0.0;
                 break;
             };
 
+            let start_velocity = self.velocity;
             let elapsed = remaining * hit.fraction;
             self.pos += displacement.as_dvec3() * f64::from(hit.fraction);
             snap_to_contact(&mut self.pos, &hit);
@@ -309,7 +350,13 @@ impl Body {
                 elapsed,
             );
             remaining -= elapsed;
-            path.points.push((1.0 - remaining / time, self.pos));
+            path.motion(
+                1.0 - remaining / time,
+                self.pos,
+                elapsed,
+                start_velocity,
+                self.velocity,
+            );
 
             if exits.contains(&true) {
                 for axis in 0..3 {
@@ -372,9 +419,6 @@ impl Body {
             apply_friction(&mut self.velocity, hit.axis, friction * normal_change);
         }
         // If the contact limit was reached, hold the last safe position.
-        if remaining == 0.0 {
-            path.points.push((1.0, self.pos));
-        }
         path
     }
 
@@ -717,6 +761,58 @@ mod tests {
         body.step(1.0, Vec3::ZERO, Vec3::NEG_Y * 10.0, &Ledge, 0.0, 0.2);
         // Full-step displacement is 3, with the edge halfway along the sweep.
         assert_eq!(body.velocity, Vec3::new(3.0, -5.0, 0.0));
+    }
+
+    #[test]
+    fn ten_tps_playback_eases_vertical_motion_without_overshooting_the_sweep() {
+        // With unit drag the apex occurs at ln(1 + 12 / 29.43) seconds.
+        let mut body = Body::new(Vec3::ZERO, Vec3::Y * 12.0);
+        for tick in 0..7 {
+            let path = body.step_with_auto_step(
+                0.1,
+                Vec3::ONE,
+                Vec3::NEG_Y * 29.43,
+                &Empty,
+                (0.0, 0.0),
+                None,
+            );
+            if tick == 3 {
+                // The physical apex lies outside this tick's swept segment.
+                let mut previous = path.sample(0.0).y;
+                for frame in 1..=10 {
+                    let y = path.sample(frame as f32 / 10.0).y;
+                    assert!(y <= previous && y >= path.sample(1.0).y);
+                    previous = y;
+                }
+                continue;
+            }
+            for frame in 0..=10 {
+                let t = (tick * 10 + frame) as f64 / 100.0;
+                let expected = 41.43 * (1.0 - (-t).exp()) - 29.43 * t;
+                let y = path.sample(frame as f32 / 10.0).y;
+                assert!((f64::from(y) - expected).abs() < 0.00002, "t={t}, y={y}");
+            }
+        }
+    }
+
+    #[test]
+    fn forward_jump_stays_on_the_swept_segment() {
+        let mut body = Body::new(Vec3::ZERO, Vec3::new(4.0, 12.0, 0.0));
+        let path = body.step_with_auto_step(
+            0.1,
+            Vec3::ONE,
+            Vec3::NEG_Y * 29.43,
+            &Empty,
+            (0.0, 0.0),
+            None,
+        );
+        let end = body.pos();
+        for frame in 1..10 {
+            let pos = path.sample(frame as f32 / 10.0);
+            assert!(pos.cross(end).length() < 1e-6);
+            assert!((0.0..=end.x).contains(&pos.x));
+        }
+        assert!(path.sample(0.5).x > end.x * 0.5);
     }
 
     #[test]

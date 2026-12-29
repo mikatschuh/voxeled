@@ -9,10 +9,10 @@ use crate::{
     event_loop::{EventHandler, build_window, make_window, set_cursor_captured},
     gpu::{PlayerSprite, projection::View},
     hot_reload::HotReload,
-    sprite::sample_sprites,
+    sprite::{Playback, sample_sprites},
 };
 use voxine::{
-    ComposableGenerator, DeltaTime, EntityInputUpdate, Gen3D, InputSnapshot, Noise, RenderSnapshot,
+    ComposableGenerator, DeltaTime, EntityInputUpdate, Gen3D, InputSnapshot, Noise,
     camera::{PlayerCamera, PlayerInput},
     config::TickConfig,
     frustum::Frustum,
@@ -62,7 +62,7 @@ const LOCAL_PLAYER_ID: usize = 0;
 struct Player {
     camera: PlayerCamera,
     jump_seq: u64,
-    snapshot: RenderSnapshot,
+    playback: Playback,
 
     camera_detatched: bool,
 }
@@ -212,7 +212,7 @@ impl EventHandler for FrameThread<'static> {
                             ),
                             camera_detatched: false,
                             jump_seq: 0,
-                            snapshot: latest,
+                            playback: Playback::new(latest),
                         });
                         break 'blk self.player.as_mut().unwrap();
                     }
@@ -276,22 +276,19 @@ impl EventHandler for FrameThread<'static> {
                 },
             }],
         });
-        if let Ok(latest) = self.tick_handle.render_snapshot_rx.pop() {
-            player.snapshot = latest;
-        }
-
+        let latest = self.tick_handle.render_snapshot_rx.pop().ok();
         let now = Instant::now();
-
+        let (snapshot, alpha) = player.playback.sample(now, latest);
         let camera = &player.camera;
         let pos = sample_sprites(
-            &player.snapshot,
-            now,
+            snapshot,
+            alpha,
             &mut self.sprites,
             player.camera_detatched.then_some(camera),
         )
         .expect("Player can't respawn");
         if let Some(timing) = &mut self.timing {
-            timing.record(now, &player.snapshot, pos, camera, self.gpu.focal_pixels());
+            timing.record(now, snapshot, alpha, pos, camera, self.gpu.focal_pixels());
         }
         if print_status {
             let fps = if delta_seconds <= 0.0 {
@@ -299,9 +296,13 @@ impl EventHandler for FrameThread<'static> {
             } else {
                 delta_seconds.recip()
             };
-            let speed = player.snapshot.entities[0]
+            let speed = snapshot
+                .entities
+                .iter()
+                .find(|e| e.id == LOCAL_PLAYER_ID)
+                .expect("Player can't despawn")
                 .path
-                .avg_velocity(&player.snapshot.interval);
+                .avg_velocity(&snapshot.interval);
             println!("FPS: {fps}\tpos: {pos:?}\tvel: {:+12.5} kmh", speed * 3.6);
         }
 
