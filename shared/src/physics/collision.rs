@@ -51,6 +51,81 @@ impl Aabb {
         voxel.volume_collides(blocked)
     }
 
+    /// Support can disappear only when a trailing face clears a voxel.
+    /// Check the entire contact footprint so adjacent blocks share support.
+    pub(super) fn support_exit(
+        &self,
+        voxel: &impl VoxelCollider,
+        delta: Vec3,
+        axis: usize,
+        inward: f32,
+        limit: f32,
+    ) -> Option<SweepHit> {
+        let layer = if inward < 0.0 {
+            self.min[axis].round() as i32 - 1
+        } else {
+            self.max[axis].round() as i32
+        };
+        let mut next = Vec3::splat(f32::INFINITY);
+        let mut edge = Vec3::ZERO;
+        let mut boundary = Vec3::ZERO;
+        for i in 0..3 {
+            if i == axis || delta[i] == 0.0 {
+                continue;
+            }
+            edge[i] = if delta[i] > 0.0 {
+                self.min[i]
+            } else {
+                self.max[i]
+            };
+            boundary[i] = if delta[i] > 0.0 {
+                edge[i].floor() + 1.0
+            } else {
+                edge[i].ceil() - 1.0
+            };
+            next[i] = (boundary[i] - edge[i]) / delta[i];
+        }
+        loop {
+            let fraction = next.min_element();
+            if fraction > limit || fraction >= 1.0 {
+                return None;
+            }
+            let mut at = self.clone();
+            at.move_by(delta * fraction);
+            let mut crossing = 0;
+            for i in 0..3 {
+                if next[i] == fraction {
+                    crossing = i;
+                    if delta[i] > 0.0 {
+                        at.min[i] = boundary[i];
+                    } else {
+                        at.max[i] = boundary[i];
+                    }
+                }
+            }
+            let (mut min, mut max) = at.blocks();
+            min[axis] = layer;
+            max[axis] = layer;
+            if !voxel.volume_collides((min, max)) {
+                return Some(SweepHit {
+                    fraction,
+                    axis: crossing,
+                    boundary: boundary[crossing],
+                    normal: delta[crossing].signum(),
+                });
+            }
+            for i in 0..3 {
+                if next[i] == fraction {
+                    boundary[i] += delta[i].signum();
+                    next[i] = (boundary[i] - edge[i]) / delta[i];
+                    if next[i] <= fraction {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
     /// Finds the first contact along a straight displacement, including at its end.
     pub(super) fn first_hit(&self, voxel: &impl VoxelCollider, delta: Vec3) -> Option<SweepHit> {
         if delta == Vec3::ZERO || voxel.volume_collides(self.blocks()) {

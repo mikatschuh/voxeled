@@ -768,7 +768,7 @@ mod tests {
                 Vec3::ZERO,
                 &empty,
                 (0.0, 0.0),
-                false,
+                None,
             );
             let rotation = test_player(Vec3::ZERO).input.camera.rot;
             tx.push_latest(RenderSnapshot {

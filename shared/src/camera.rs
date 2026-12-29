@@ -54,8 +54,6 @@ impl Body {
             let grounded = Aabb::player(self.pos()).is_on_ground(voxel);
             if grounded {
                 self.add_impulse(Vec3::Y * config.jump_impulse * jump as u8 as f32);
-            } else {
-                acceleration *= config.air_control;
             }
             acceleration.y -= config.gravity;
         }
@@ -65,7 +63,7 @@ impl Body {
             acceleration,
             voxel,
             (config.voxel_restitution, config.voxel_friction),
-            !camera.free_cam(),
+            (!camera.free_cam()).then_some(config.air_control),
         )
     }
 }

@@ -221,7 +221,7 @@ impl Body {
             acceleration,
             voxel,
             (restitution, friction),
-            false,
+            None,
         );
     }
 
@@ -229,17 +229,31 @@ impl Body {
         &mut self,
         time: f32,
         drag: Vec3,
-        mut acceleration: Vec3,
+        base_acceleration: Vec3,
         voxel: &impl VoxelCollider,
         (restitution, friction): (f32, f32),
-        auto_step: bool,
+        walking_air_control: Option<f32>,
     ) -> Trajectory {
         let mut path = Trajectory::stationary(self.pos);
-        let mut support = Vec3::ZERO;
+        let mut supported = [false; 3];
         let mut remaining = time;
         for _ in 0..MAX_CONTACTS_PER_STEP {
             if remaining <= 0.0 {
                 break;
+            }
+
+            let mut acceleration = base_acceleration;
+            if !supported[1] {
+                let control = walking_air_control.unwrap_or(1.0);
+                acceleration.x *= control;
+                acceleration.z *= control;
+            }
+            let mut support = Vec3::ZERO;
+            for axis in 0..3 {
+                if supported[axis] {
+                    support[axis] = acceleration[axis].abs();
+                    acceleration[axis] = 0.0;
+                }
             }
 
             // Sweep one straight chord for the remaining time under acceleration.
@@ -251,7 +265,32 @@ impl Body {
                 friction,
                 remaining,
             );
-            let Some(hit) = Aabb::player_at(self.pos).first_hit(voxel, displacement) else {
+            let bounds = Aabb::player_at(self.pos);
+            let mut event = bounds.first_hit(voxel, displacement);
+            let mut exits = [false; 3];
+            for axis in 0..3 {
+                if supported[axis]
+                    && let Some(edge) = bounds.support_exit(
+                        voxel,
+                        displacement,
+                        axis,
+                        base_acceleration[axis],
+                        event.as_ref().map_or(1.0, |hit| hit.fraction),
+                    )
+                {
+                    // Several faces can end together. Re-sweep any tied impact
+                    // with the released constraints on the next iteration.
+                    if event
+                        .as_ref()
+                        .is_some_and(|hit| edge.fraction < hit.fraction)
+                    {
+                        exits = [false; 3];
+                    }
+                    exits[axis] = true;
+                    event = Some(edge);
+                }
+            }
+            let Some(hit) = event else {
                 self.pos += displacement.as_dvec3();
                 self.velocity = end_velocity;
                 remaining = 0.0;
@@ -272,7 +311,18 @@ impl Body {
             remaining -= elapsed;
             path.points.push((1.0 - remaining / time, self.pos));
 
-            if auto_step && hit.axis != 1 && self.velocity.y <= 0.0 && remaining > 0.0 {
+            if exits.contains(&true) {
+                for axis in 0..3 {
+                    supported[axis] &= !exits[axis];
+                }
+                continue;
+            }
+
+            if walking_air_control.is_some()
+                && hit.axis != 1
+                && self.velocity.y <= 0.0
+                && remaining > 0.0
+            {
                 let mut grounded_acceleration = acceleration;
                 let mut grounded_support = support;
                 grounded_support.y = support.y.max(-acceleration.y);
@@ -290,15 +340,14 @@ impl Body {
                 );
                 if let Some(step) = try_step_up(self.pos, voxel, &hit, forward) {
                     self.pos = step.landing;
-                    acceleration = grounded_acceleration;
-                    support = grounded_support;
+                    supported[1] = true;
                     // A second riser can stop the raised sweep before the tick ends.
                     let elapsed = remaining * step.fraction;
                     (_, self.velocity) = integrate(
                         grounded_velocity,
-                        acceleration,
+                        grounded_acceleration,
                         drag,
-                        support,
+                        grounded_support,
                         friction,
                         elapsed,
                     );
@@ -311,10 +360,9 @@ impl Body {
             let normal_speed = self.velocity[hit.axis] * hit.normal;
             let rebound_speed = -normal_speed * restitution;
             if acceleration[hit.axis] * hit.normal < 0.0 && rebound_speed <= RESTING_SPEED {
-                // Support cancels inward acceleration for the rest of this tick.
+                // Cancel inward acceleration until the supporting face ends.
                 self.velocity[hit.axis] = 0.0;
-                support[hit.axis] = acceleration[hit.axis].abs();
-                acceleration[hit.axis] = 0.0;
+                supported[hit.axis] = true;
             } else if normal_speed <= 0.0 {
                 self.velocity[hit.axis] = rebound_speed * hit.normal;
             }
@@ -383,7 +431,7 @@ mod tests {
                         Vec3::NEG_Y * 10.0,
                         &terrain,
                         (0.0, 0.0),
-                        true,
+                        Some(1.0),
                     );
                 }
                 let expected = start + direction.as_vec3() * 2.25 + Vec3::Y * 2.0;
@@ -405,7 +453,7 @@ mod tests {
         let mut body = Body::at(start);
         body.add_impulse(Vec3::X);
         let path =
-            body.step_with_auto_step(1.0, Vec3::ZERO, Vec3::ZERO, &terrain, (0.0, 0.0), true);
+            body.step_with_auto_step(1.0, Vec3::ZERO, Vec3::ZERO, &terrain, (0.0, 0.0), Some(1.0));
         let contact_x = 1.0 - PLAYER_MAX_EXTENTS.x;
         let lifting = path.sample(0.3);
         assert!(lifting.y > start.y && lifting.y < start.y + 1.0);
@@ -434,7 +482,7 @@ mod tests {
                 Vec3::NEG_Y * 10.0,
                 &StepTerrain(blocks),
                 (0.0, 0.0),
-                true,
+                Some(1.0),
             );
             let aabb = Aabb::player_at(body.pos);
             assert_eq!(aabb.max.x, 1.0);
@@ -460,7 +508,7 @@ mod tests {
                 Vec3::NEG_Y * gravity,
                 &terrain,
                 (0.0, 0.0),
-                auto_step,
+                auto_step.then_some(1.0),
             );
             let aabb = Aabb::player_at(body.pos);
             assert_eq!(aabb.max.x, 1.0);
@@ -576,7 +624,7 @@ mod tests {
             default_input_acc: 25.0,
             max_input_acc_multiple: 1.0,
             input_acc_change_sensitivity: 1.0,
-            air_control: 1.0,
+            air_control: 0.2,
             sensitivity: 1.0,
         };
         let input = PlayerInput {
@@ -591,9 +639,84 @@ mod tests {
         assert_eq!(body.pos(), start);
         assert_eq!(body.velocity, Vec3::ZERO);
 
-        body.tick(dt, &input.camera, input.input_vec, true, &Floor, &config);
+        body.tick(dt, &input.camera, Vec3::X, true, &Floor, &config);
+        let horizontal = config.default_input_acc * config.air_control * (1.0 - (-dt).exp());
+        assert!((body.velocity.x - horizontal).abs() < 0.00001);
         let expected = (config.jump_impulse + config.gravity) * (-dt).exp() - config.gravity;
         assert!((body.velocity.y - expected).abs() < 0.00001);
+    }
+
+    struct Ledge;
+
+    impl VoxelCollider for Ledge {
+        fn solid_at(&self, pos: IVec3) -> bool {
+            pos.y == 0 && pos.x < 0
+        }
+    }
+
+    #[test]
+    fn leaving_a_ledge_switches_to_air_control_and_gravity_after_the_last_block() {
+        let start = Vec3::new(-1.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5);
+        let mut body = Body::new(start, Vec3::X * 4.0);
+        body.step_with_auto_step(
+            1.0,
+            Vec3::ZERO,
+            Vec3::new(0.0, -10.0, 4.0),
+            &Ledge,
+            (0.0, 0.0),
+            Some(0.25),
+        );
+        // Half a second on the ground, half a second in the air.
+        assert_eq!(body.velocity, Vec3::new(4.0, -5.0, 2.5));
+        assert_eq!(body.pos().y, start.y - 1.25);
+    }
+
+    #[test]
+    fn landing_restores_full_control_for_the_remaining_time() {
+        let start = Vec3::new(0.5, 1.0 + PLAYER_MIN_EXTENTS.y + 2.5, 0.5);
+        let mut body = Body::at(start);
+        body.step_with_auto_step(
+            1.0,
+            Vec3::ZERO,
+            Vec3::new(4.0, -10.0, 0.0),
+            &Floor,
+            (0.0, 0.0),
+            Some(0.25),
+        );
+        // The floor is halfway along the sweep.
+        assert_eq!(body.velocity, Vec3::X * 2.5);
+    }
+
+    #[test]
+    fn floor_and_wall_can_end_at_the_same_edge() {
+        struct Corner;
+        impl VoxelCollider for Corner {
+            fn solid_at(&self, pos: IVec3) -> bool {
+                pos.x < 0 && (pos.y == 0 || pos.z == 1)
+            }
+        }
+        let start = Vec3::new(-1.5, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5);
+        let mut body = Body::new(start, Vec3::X * 4.0);
+        body.step(
+            1.0,
+            Vec3::ZERO,
+            Vec3::new(0.0, -10.0, 4.0),
+            &Corner,
+            0.0,
+            0.0,
+        );
+        assert_eq!(body.velocity, Vec3::new(4.0, -5.0, 2.0));
+    }
+
+    #[test]
+    fn sliding_off_a_ledge_releases_friction() {
+        let mut body = Body::new(
+            Vec3::new(-1.0, 1.0 + PLAYER_MIN_EXTENTS.y, 0.5),
+            Vec3::X * 4.0,
+        );
+        body.step(1.0, Vec3::ZERO, Vec3::NEG_Y * 10.0, &Ledge, 0.0, 0.2);
+        // Full-step displacement is 3, with the edge halfway along the sweep.
+        assert_eq!(body.velocity, Vec3::new(3.0, -5.0, 0.0));
     }
 
     #[test]
@@ -672,8 +795,7 @@ mod tests {
         let wall = 1.0 - PLAYER_MAX_EXTENTS.x;
         let mut body = Body::at(Vec3::new(wall - 0.125, 0.5, 0.5));
         body.add_impulse(Vec3::X);
-        let path =
-            body.step_with_auto_step(0.15, Vec3::ZERO, Vec3::ZERO, &Walls, (1.0, 0.0), false);
+        let path = body.step_with_auto_step(0.15, Vec3::ZERO, Vec3::ZERO, &Walls, (1.0, 0.0), None);
         assert!((path.sample(0.125 / 0.15).x - wall).abs() < 1e-6);
         assert!(path.sample(1.0).x < wall);
         assert_eq!(path.sample(1.0), body.pos());
