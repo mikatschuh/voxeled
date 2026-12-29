@@ -10,7 +10,7 @@ pub enum WindowMode {
     Windowed,
     Fullscreen,
     #[default]
-    Exclusive,
+    Desktop,
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy, Debug)]
@@ -46,6 +46,8 @@ pub struct ConfigFile {
 
     #[serde(default)]
     pub window_mode: WindowMode,
+    #[serde(default)]
+    pub capture_display: bool,
     pub vsync: Vsync,
     pub print_perf: bool,
     pub gpu_mesh_upload_time: f64,
@@ -79,6 +81,7 @@ pub struct Config {
 
     pub camera: CameraConfig,
     pub window_mode: WindowMode,
+    pub capture_display: bool,
     pub vsync: Vsync,
     pub print_perf: bool,
     pub gpu_mesh_upload_time: f64,
@@ -119,6 +122,7 @@ pub struct BootConfig {
 
 pub struct LiveConfig {
     pub window_mode: WindowMode,
+    pub capture_display: bool,
     pub full_detail_distance: f32,
     pub full_detail_generation_distance: f32,
     pub task_cancelation_lod_threshold: voxine::Lod,
@@ -194,6 +198,7 @@ impl ConfigFile {
 
             camera: self.camera,
             window_mode: self.window_mode,
+            capture_display: self.capture_display,
             vsync: self.vsync,
             print_perf: self.print_perf,
             gpu_mesh_upload_time: self.gpu_mesh_upload_time,
@@ -241,6 +246,7 @@ impl From<&Config> for LiveConfig {
     fn from(value: &Config) -> Self {
         LiveConfig {
             window_mode: value.window_mode,
+            capture_display: value.capture_display,
             full_detail_distance: value.full_detail_distance,
             full_detail_generation_distance: value.full_detail_generation_distance,
             task_cancelation_lod_threshold: value.task_cancelation_lod_threshold,
@@ -304,6 +310,7 @@ impl Config {
     pub fn update(&mut self, update: LiveConfig) {
         let LiveConfig {
             window_mode,
+            capture_display,
             full_detail_distance,
             full_detail_generation_distance,
             task_cancelation_lod_threshold,
@@ -327,6 +334,7 @@ impl Config {
         self.target_tps = target_tps;
         self.camera = camera;
         self.window_mode = window_mode;
+        self.capture_display = capture_display;
         self.vsync = vsync;
         self.print_perf = print_perf;
         self.gpu_mesh_upload_time = gpu_mesh_upload_time;
@@ -348,14 +356,18 @@ mod tests {
         let startup = BootConfig::from(&current);
         for mode in [
             WindowMode::Fullscreen,
-            WindowMode::Exclusive,
+            WindowMode::Desktop,
             WindowMode::Windowed,
         ] {
-            file.window_mode = mode;
-            let next = file.clone().check().unwrap();
-            assert!(startup == BootConfig::from(&next));
-            current.update(LiveConfig::from(&next));
-            assert_eq!(current.window_mode, mode);
+            for capture in [false, true] {
+                file.capture_display = capture;
+                file.window_mode = mode;
+                let next = file.clone().check().unwrap();
+                assert!(startup == BootConfig::from(&next));
+                current.update(LiveConfig::from(&next));
+                assert_eq!(current.window_mode, mode);
+                assert_eq!(current.capture_display, capture);
+            }
         }
     }
 }

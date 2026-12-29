@@ -5,11 +5,10 @@ render-distance = 1000
 max-chunks = 100_000
 
 gui-scale = 8
-# Save to switch between "windowed", "fullscreen", and "exclusive" while running.
-# On macOS, fullscreen uses its own Space. Exclusive captures the display on a desktop Space.
-# Option+Return toggles exclusive capture. Either Command or Control releases it
-# until you return to the game or one second after releasing the pressed key.
-window-mode = "exclusive"
+# "windowed", "desktop" (current Space), or "fullscreen" (separate macOS Space).
+window-mode = "fullscreen"
+# Try display capture in either fullscreen mode while playing.
+capture-display = true
 vsync = "on"
 print-perf = false
 print-tps = true

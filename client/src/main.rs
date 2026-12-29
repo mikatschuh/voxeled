@@ -141,8 +141,12 @@ impl EventHandler for FrameThread<'static> {
         (window, state)
     }
 
-    fn window_mode(&self) -> WindowMode {
-        self.config.window_mode
+    fn paused(&self) -> bool {
+        self.paused
+    }
+
+    fn window_settings(&self) -> (WindowMode, bool) {
+        (self.config.window_mode, self.config.capture_display)
     }
 
     fn handle_event(&mut self, event: &Event<()>, own_window_id: winit::window::WindowId) {

@@ -1,18 +1,17 @@
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::{cell::Cell, rc::Rc};
 
 use block2::ConcreteBlock;
 use objc2::{class, msg_send, runtime::AnyObject};
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     event::WindowEvent,
-    keyboard::{Key, ModifiersState, NamedKey},
     platform::macos::WindowExtMacOS,
     window::{Fullscreen, Window},
 };
 
 use super::WindowMode;
 mod capture;
-use capture::{Capture, Mode};
+use capture::Capture;
 
 pub(super) fn disable_mouse_coalescing() {
     // SAFETY: AppKit is initialized and we're on the main event-loop thread.
@@ -26,17 +25,27 @@ pub(super) fn disable_mouse_coalescing() {
 #[derive(Default)]
 pub(super) struct Presentation {
     capture: Option<Capture>,
-    mode: Mode,
+    capture_enabled: bool,
     hidden: bool,
-    option_only: bool,
     windowed: Option<WindowedState>,
-    exiting: Option<FullscreenExit>,
+    transition: Option<FullscreenTransition>,
 }
 
 impl Presentation {
-    pub(super) fn request(&mut self, window: &Window, requested: WindowMode) {
+    pub(super) fn set_capture(&mut self, enabled: bool) {
+        self.capture_enabled = enabled;
+        if !enabled {
+            self.release();
+        }
+    }
+
+    pub(super) fn request(&mut self, window: &Window, requested: WindowMode, capture: bool) {
+        self.capture_enabled = capture;
+        self.apply_mode(window, requested);
+    }
+
+    fn apply_mode(&mut self, window: &Window, requested: WindowMode) {
         self.release();
-        self.mode = Mode::Desktop;
         if let Some(saved) = self.windowed.take() {
             if window.simple_fullscreen() {
                 window.set_simple_fullscreen(false);
@@ -52,45 +61,27 @@ impl Presentation {
                 let _: () = msg_send![ns_window(window), setCollectionBehavior: saved.behavior];
             }
         }
-        if self.exiting.is_some() {
+        if self.transition.is_some() {
             // Apply the latest config once AppKit has finished restoring the window.
             return;
         }
-        if requested == WindowMode::Fullscreen {
-            window.set_fullscreen(Some(Fullscreen::Borderless(window.current_monitor())));
-        } else if window.fullscreen().is_some() {
-            self.exiting = Some(FullscreenExit::observe(window));
-            window.set_fullscreen(None);
-        } else if requested == WindowMode::Exclusive {
-            self.mode = Mode::Exclusive;
+        let native = requested == WindowMode::Fullscreen;
+        if native != window.fullscreen().is_some() {
+            self.transition = Some(FullscreenTransition::observe(window, native));
+            window.set_fullscreen(native.then(|| Fullscreen::Borderless(window.current_monitor())));
+        } else if requested == WindowMode::Desktop {
             self.windowed = Some(prepare_desktop_window(window));
         }
     }
 
-    pub(super) fn handle_event(&mut self, window: &Window, event: &WindowEvent, focused: bool) {
-        self.mode = self.mode.on_event(event, focused, Instant::now());
-        match event {
-            WindowEvent::Occluded(hidden) => self.hidden = *hidden,
-            WindowEvent::Focused(false) => self.option_only = false,
-            WindowEvent::ModifiersChanged(keys) => {
-                self.option_only = keys.state() == ModifiersState::ALT
-            }
-            WindowEvent::KeyboardInput { event, .. }
-                if self.option_only
-                    && focused
-                    && window.simple_fullscreen()
-                    && event.state.is_pressed()
-                    && !event.repeat
-                    && event.logical_key == Key::Named(NamedKey::Enter) =>
-            {
-                self.mode = self.mode.toggle();
-            }
-            _ => {}
+    pub(super) fn handle_event(&mut self, event: &WindowEvent) {
+        if let WindowEvent::Occluded(hidden) = event {
+            self.hidden = *hidden;
         }
-        if self.hidden
-            || self.mode != Mode::Exclusive
-            || matches!(event, WindowEvent::Focused(false))
-        {
+        if matches!(
+            event,
+            WindowEvent::Occluded(true) | WindowEvent::Focused(false)
+        ) {
             self.release();
         }
     }
@@ -100,22 +91,33 @@ impl Presentation {
         window: &'static Window,
         requested: WindowMode,
         focused: bool,
+        paused: bool,
     ) {
-        if self.exiting.as_ref().is_some_and(|exit| exit.done.get()) {
-            self.exiting = None;
-            self.request(window, requested);
+        if let Some(transition) = &self.transition {
+            if !transition.done.get() {
+                return;
+            }
+            self.transition = None;
+            self.apply_mode(window, requested);
+            if self.transition.is_some() {
+                return;
+            }
+        }
+        if self.hidden || !focused || requested == WindowMode::Windowed {
             return;
         }
-        if self.windowed.is_none() || self.hidden || !focused {
+        if requested == WindowMode::Fullscreen && window.fullscreen().is_none() {
+            self.release();
             return;
         }
-        // Let AppKit place the titled window on a desktop before expanding it.
-        if !window.simple_fullscreen() {
+        if self.windowed.is_some() && !window.simple_fullscreen() {
             enter_desktop_fullscreen(window);
             return;
         }
-        if self.mode == Mode::Exclusive && !Capture::update(&mut self.capture, window) {
-            self.mode = Mode::Desktop;
+        if paused {
+            self.release();
+        } else if self.capture_enabled && !Capture::update(&mut self.capture, window) {
+            self.capture_enabled = false;
         }
     }
 
@@ -126,14 +128,15 @@ impl Presentation {
 
 // winit clears fullscreen() when the exit starts. Changing the style or
 // capturing the display before AppKit finishes can leave the window in its old Space.
-struct FullscreenExit {
+struct FullscreenTransition {
     observer: *mut AnyObject,
     done: Rc<Cell<bool>>,
 }
 
-impl FullscreenExit {
-    fn observe(window: &Window) -> Self {
+impl FullscreenTransition {
+    fn observe(window: &Window, entering: bool) -> Self {
         unsafe extern "C" {
+            static NSWindowDidEnterFullScreenNotification: *mut AnyObject;
             static NSWindowDidExitFullScreenNotification: *mut AnyObject;
         }
         let done = Rc::new(Cell::new(false));
@@ -143,7 +146,12 @@ impl FullscreenExit {
         // The center retains the observer and block until removal in Drop.
         let observer = unsafe {
             let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
-            msg_send![center, addObserverForName: NSWindowDidExitFullScreenNotification
+            let name = if entering {
+                NSWindowDidEnterFullScreenNotification
+            } else {
+                NSWindowDidExitFullScreenNotification
+            };
+            msg_send![center, addObserverForName: name
                 object: ns_window(window) queue: std::ptr::null_mut::<AnyObject>()
                 usingBlock: &*callback]
         };
@@ -151,7 +159,7 @@ impl FullscreenExit {
     }
 }
 
-impl Drop for FullscreenExit {
+impl Drop for FullscreenTransition {
     fn drop(&mut self) {
         // SAFETY: Remove our own registered token from the same center.
         unsafe {

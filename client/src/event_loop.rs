@@ -11,7 +11,8 @@ use winit::window::Fullscreen;
 
 pub trait EventHandler {
     fn new(target: &EventLoopWindowTarget<()>) -> (&'static Window, Self);
-    fn window_mode(&self) -> WindowMode;
+    fn window_settings(&self) -> (WindowMode, bool);
+    fn paused(&self) -> bool;
 
     fn handle_event(&mut self, event: &Event<()>, own_window_id: WindowId);
 
@@ -38,7 +39,7 @@ pub fn build_window(target: &EventLoopWindowTarget<()>, mode: WindowMode) -> &'s
         builder = builder.with_inner_size(PhysicalSize::new(2000, 2000));
     }
     #[cfg(target_os = "macos")]
-    if mode == WindowMode::Exclusive {
+    if mode == WindowMode::Desktop {
         // Set the Space policy before AppKit first orders the window onscreen.
         builder = builder.with_visible(false);
     }
@@ -98,17 +99,17 @@ fn report_display(window: &Window) {
 
 fn request_window_mode(
     window: &Window,
-    requested: WindowMode,
+    (requested, capture): (WindowMode, bool),
     #[cfg(target_os = "macos")] presentation: &mut macos::Presentation,
 ) {
     log::info!("Window mode requested: {requested:?}");
     #[cfg(target_os = "macos")]
-    presentation.request(window, requested);
+    presentation.request(window, requested, capture);
     #[cfg(not(target_os = "macos"))]
     window.set_fullscreen(match requested {
         WindowMode::Windowed => None,
-        WindowMode::Fullscreen => Some(Fullscreen::Borderless(window.current_monitor())),
-        WindowMode::Exclusive => Some(exclusive_fullscreen(window.current_monitor())),
+        _ if capture => Some(exclusive_fullscreen(window.current_monitor())),
+        _ => Some(Fullscreen::Borderless(window.current_monitor())),
     });
     report_display(window);
 }
@@ -120,22 +121,29 @@ pub fn make_window<E: EventHandler>() {
     if std::env::var_os("VOX_UNCOALESCED").is_some() {
         macos::disable_mouse_coalescing();
     }
-    // Keep focus in event order so capture can detect a genuine focus transition.
     let mut focused = window.has_focus();
+    #[cfg(not(target_os = "macos"))]
+    let mut applied = handler.window_settings();
     #[cfg(target_os = "macos")]
     let mut presentation = macos::Presentation::default();
 
     event_loop
         .run(|event, target| match event {
-            Event::Resumed => request_window_mode(
-                window,
-                handler.window_mode(),
-                #[cfg(target_os = "macos")]
-                &mut presentation,
-            ),
+            Event::Resumed => {
+                #[cfg(not(target_os = "macos"))]
+                {
+                    applied = handler.window_settings();
+                }
+                request_window_mode(
+                    window,
+                    handler.window_settings(),
+                    #[cfg(target_os = "macos")]
+                    &mut presentation,
+                );
+            }
             Event::WindowEvent { event, window_id } if window_id == window.id() => {
                 #[cfg(target_os = "macos")]
-                presentation.handle_event(window, &event, focused);
+                presentation.handle_event(&event);
                 match event {
                     WindowEvent::Occluded(occluded) => {
                         target.set_control_flow(if occluded {
@@ -145,26 +153,34 @@ pub fn make_window<E: EventHandler>() {
                         });
                         handler.reconfigure();
                     }
-                    WindowEvent::Focused(has_focus) => {
+                    WindowEvent::Focused(has_focus) if focused != has_focus => {
                         focused = has_focus;
                         handler.window_focus_changed(window, focused);
                     }
                     WindowEvent::CloseRequested => target.exit(),
                     WindowEvent::Resized(size) => handler.resize_window(size),
                     WindowEvent::RedrawRequested => {
-                        let previous = handler.window_mode();
-                        handler.draw_frame(window, focused, target);
-                        let requested = handler.window_mode();
-                        if requested != previous {
-                            request_window_mode(
-                                window,
-                                requested,
-                                #[cfg(target_os = "macos")]
-                                &mut presentation,
-                            );
-                        }
                         #[cfg(target_os = "macos")]
-                        presentation.after_draw(window, requested, focused);
+                        let (previous_mode, previous_capture) = handler.window_settings();
+                        handler.draw_frame(window, focused, target);
+                        let (mode, capture) = handler.window_settings();
+                        #[cfg(target_os = "macos")]
+                        {
+                            if mode != previous_mode {
+                                request_window_mode(window, (mode, capture), &mut presentation);
+                            } else if capture != previous_capture {
+                                presentation.set_capture(capture);
+                            }
+                            presentation.after_draw(window, mode, focused, handler.paused());
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            let requested = (mode, capture && !handler.paused() && focused);
+                            if requested != applied {
+                                request_window_mode(window, requested);
+                                applied = requested;
+                            }
+                        }
                         window.request_redraw();
                     }
                     _ if focused => {
