@@ -16,7 +16,7 @@ print-tps = true
 print-tps-per = 5
 target-tps = 60
 
-player-starting-pos = [0, 0, 0] # [-17252.209, +4873.935, +8548.131]
+spawn-point = [0, 0, 0] # [-17252.209, +4873.935, +8548.131]
 fov = 1.04719755
 near-plane = 0.3
 

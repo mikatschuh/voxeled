@@ -194,6 +194,7 @@ pub struct TickThread {
     starting_player: usize,
     initial_chunk_generation: bool,
     players_left_to_spawn: VecDeque<usize>,
+    last_spawn_point: Vec3,
 
     submitted_chunks: HashSet<ChunkID>,
     chunks: HashMap<ChunkID, Chunk>,
@@ -249,6 +250,7 @@ impl TickThread {
             initial_chunk_generation: true,
             starting_player: 0, // doesn't matter, we don't have any players yet
             players_left_to_spawn: VecDeque::new(),
+            last_spawn_point: config.spawn_point,
             submitted_chunks: HashSet::with_capacity(10_000),
             collider: HashMap::<IVec3, BitMap3D>::with_capacity(10_000),
             entities: Entities::default(),
@@ -450,7 +452,8 @@ impl TickThread {
         if self.players_left_to_spawn.is_empty() {
             return;
         }
-        let pos = match spawn_position(self.config.player_starting_pos, &self.collider) {
+
+        let pos = match self.valid_spawn_point() {
             Ok(pos) => pos,
             Err(missing) => {
                 // Before the first spawn there is no player flood fill to load terrain.
@@ -484,6 +487,51 @@ impl TickThread {
             );
         }
     }
+
+    /// Returns the validated spawn position or else the chunk missing to complete the search
+    fn valid_spawn_point(&mut self) -> Result<Vec3, IVec3> {
+        let collides = |(min, max): (IVec3, IVec3)| {
+            let lo = crate::chunk(min);
+            let hi = crate::chunk(max);
+            for x in lo.x..=hi.x {
+                for y in lo.y..=hi.y {
+                    for z in lo.z..=hi.z {
+                        let chunk = IVec3::new(x, y, z);
+                        if !self.collider.contains_key(&chunk) {
+                            return Err(chunk);
+                        }
+                    }
+                }
+            }
+            Ok(self.collider.volume_collides((min, max)))
+        };
+
+        // Check validity
+        let mut player = Aabb::player(self.last_spawn_point);
+        if !self.collider.volume_collides(player.blocks()) {
+            if player.is_on_ground(&self.collider) {
+                return Ok(self.last_spawn_point);
+            }
+
+            player.move_onto_floor(collides)?;
+            return Ok(player.player_pos());
+        }
+
+        // Conformed the unvalidity of the last spawn point
+        let mut player = Aabb::player(self.config.spawn_point);
+        if collides(player.blocks())? {
+            player.move_y(player.min.y.ceil() - player.min.y);
+            while collides(player.blocks())? {
+                player.move_y(1.0);
+            }
+            // The last blocking layer is directly beneath the feet.
+            return Ok(player.player_pos());
+        }
+
+        // A clear start can be just under a ceiling. Only probe below the feet.
+        player.move_onto_floor(collides)?;
+        Ok(player.player_pos())
+    }
 }
 
 fn submit_chunk(
@@ -510,46 +558,6 @@ fn submit_chunk(
     }
     submitted.insert(chunk);
     true
-}
-
-// Return the first missing chunk so an unloaded boundary never becomes a floor.
-fn spawn_position(start: Vec3, collider: &HashMap<IVec3, BitMap3D>) -> Result<Vec3, IVec3> {
-    let collides = |(min, max): (IVec3, IVec3)| {
-        let lo = crate::chunk(min);
-        let hi = crate::chunk(max);
-        for x in lo.x..=hi.x {
-            for y in lo.y..=hi.y {
-                for z in lo.z..=hi.z {
-                    let chunk = IVec3::new(x, y, z);
-                    if !collider.contains_key(&chunk) {
-                        return Err(chunk);
-                    }
-                }
-            }
-        }
-        Ok(collider.volume_collides((min, max)))
-    };
-
-    let mut player = Aabb::player(start);
-    if collides(player.blocks())? {
-        player.move_y(player.min.y.ceil() - player.min.y);
-        while collides(player.blocks())? {
-            player.move_y(1.0);
-        }
-        // The last blocking layer is directly beneath the feet.
-        return Ok(player.player_pos());
-    }
-
-    // A clear start can be just under a ceiling. Only probe below the feet.
-    let (mut min, mut max) = player.blocks();
-    loop {
-        min.y -= 1;
-        max.y = min.y;
-        if collides((min, max))? {
-            player.move_y((min.y + 1) as f32 - player.min.y);
-            return Ok(player.player_pos());
-        }
-    }
 }
 
 pub fn tick_thread(

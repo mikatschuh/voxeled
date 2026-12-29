@@ -12,7 +12,7 @@ pub struct TickConfig {
 
     pub print_tps_per: Option<f64>,
     pub target_tps: f64,
-    pub player_starting_pos: Vec3,
+    pub spawn_point: Vec3,
     pub camera: crate::camera::CameraConfig,
 
     pub worker_count: usize,

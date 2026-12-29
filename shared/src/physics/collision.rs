@@ -51,6 +51,21 @@ impl Aabb {
         voxel.volume_collides(blocked)
     }
 
+    pub fn move_onto_floor(
+        &mut self,
+        mut collides: impl FnMut((IVec3, IVec3)) -> Result<bool, IVec3>,
+    ) -> Result<(), IVec3> {
+        let (mut min, mut max) = self.blocks();
+        loop {
+            min.y -= 1;
+            max.y = min.y;
+            if collides((min, max))? {
+                self.move_y((min.y + 1) as f32 - self.min.y);
+                return Ok(());
+            }
+        }
+    }
+
     /// Support can disappear only when a trailing face clears a voxel.
     /// Check the entire contact footprint so adjacent blocks share support.
     pub(super) fn support_exit(
