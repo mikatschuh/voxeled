@@ -38,3 +38,4 @@ Try to not overuse state and abstraction, only use abstraction when it is inhere
 For example when having a component like the `CameraController`, hand configuration to it per function call, it shouldn't own any itself.
 Always check whether a sensitive change surrounding App <-> OS communication requires new permissions and always 
 avoid requiring new permissions if functionality can be preserved anyways. Report if not.
+Always ask before adding techniques involving additional latency to the Frame Thread.

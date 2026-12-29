@@ -131,7 +131,7 @@ impl Entities {
         generation_distance: f32,
         mut has_time: impl FnMut() -> bool,
         mut submit: impl FnMut(ChunkID) -> bool,
-    ) -> bool {
+    ) {
         let mut fillers = self
             .live
             .iter_mut()
@@ -155,7 +155,7 @@ impl Entities {
         while let Some((id, center, player)) = fillers.pop_front() {
             if !has_time() {
                 *starting_player = id;
-                return false;
+                return;
             }
             let chunk = player.retry_chunk.take().or_else(|| {
                 player
@@ -177,9 +177,7 @@ impl Entities {
 
         if let Some(id) = first_blocked {
             *starting_player = id;
-            return false;
         }
-        true
     }
 }
 
@@ -192,9 +190,7 @@ pub struct TickThread {
     worker_tx: WorkerSPMC,
 
     starting_player: usize,
-    initial_chunk_generation: bool,
     players_left_to_spawn: VecDeque<usize>,
-    last_spawn_point: Vec3,
 
     submitted_chunks: HashSet<ChunkID>,
     chunks: HashMap<ChunkID, Chunk>,
@@ -247,10 +243,8 @@ impl TickThread {
         let state = TickThread {
             pending_worker_config_update: None,
             chunks: HashMap::with_capacity(10_000),
-            initial_chunk_generation: true,
             starting_player: 0, // doesn't matter, we don't have any players yet
             players_left_to_spawn: VecDeque::new(),
-            last_spawn_point: config.spawn_point,
             submitted_chunks: HashSet::with_capacity(10_000),
             collider: HashMap::<IVec3, BitMap3D>::with_capacity(10_000),
             entities: Entities::default(),
@@ -328,57 +322,54 @@ impl TickThread {
             .map(|(&id, p)| (id, chunk_rounded(&p.body)))
             .collect::<HashMap<usize, Vec3>>();
 
-        // Tick entities and submit RenderSnapshot
-        if !self.initial_chunk_generation {
-            // Collect input from FrameHandle
-            let mut last_rotations = HashMap::new();
-            let jumping_entities: HashSet<usize> = self
-                .owner
-                .input_rx
-                .pop()
-                .map(|i| i.inputs)
-                .into_iter()
-                .flatten()
-                .filter_map(|EntityInputUpdate { id, input }| {
-                    let entity = self.entities.live.get_mut(&id)?;
-                    let jump = entity.input.jump_seq != input.jump_seq;
-                    last_rotations.insert(id, entity.input.camera.rot);
-                    entity.input = input;
-                    jump.then_some(id)
-                })
-                .collect();
+        // Collect input from FrameHandle
+        let mut last_rotations = HashMap::new();
+        let jumping_entities: HashSet<usize> = self
+            .owner
+            .input_rx
+            .pop()
+            .map(|i| i.inputs)
+            .into_iter()
+            .flatten()
+            .filter_map(|EntityInputUpdate { id, input }| {
+                let entity = self.entities.live.get_mut(&id)?;
+                let jump = entity.input.jump_seq != input.jump_seq;
+                last_rotations.insert(id, entity.input.camera.rot);
+                entity.input = input;
+                jump.then_some(id)
+            })
+            .collect();
 
-            let entity_update = self
-                .entities
-                .live
-                .iter_mut()
-                .map(|(&id, entity)| (id, entity, jumping_entities.contains(&id)))
-                .map(|(id, entity, jump)| {
-                    let camera = &entity.input.camera;
-                    let path = entity.body.tick(
-                        interval.as_secs_f32(),
-                        camera,
-                        entity.input.input_vec,
-                        jump,
-                        &self.collider,
-                        &self.config.camera,
-                    );
-                    EntityUpdate {
-                        id,
-                        path,
-                        rot_start: last_rotations.remove(&id).unwrap_or(camera.rot),
-                        rot_end: camera.rot,
-                    }
-                })
-                .collect();
+        let entity_update = self
+            .entities
+            .live
+            .iter_mut()
+            .map(|(&id, entity)| (id, entity, jumping_entities.contains(&id)))
+            .map(|(id, entity, jump)| {
+                let camera = &entity.input.camera;
+                let path = entity.body.tick(
+                    interval.as_secs_f32(),
+                    camera,
+                    entity.input.input_vec,
+                    jump,
+                    &self.collider,
+                    &self.config.camera,
+                );
+                EntityUpdate {
+                    id,
+                    path,
+                    rot_start: last_rotations.remove(&id).unwrap_or(camera.rot),
+                    rot_end: camera.rot,
+                }
+            })
+            .collect();
 
-            self.owner.render_snapshot_tx.push_latest(RenderSnapshot {
-                tick: self.tick_count,
-                published: Instant::now(),
-                interval,
-                entities: entity_update,
-            });
-        }
+        self.owner.render_snapshot_tx.push_latest(RenderSnapshot {
+            tick: self.tick_count,
+            published: Instant::now(),
+            interval,
+            entities: entity_update,
+        });
 
         // Give each output queue a turn before revisiting any of them.
         for _ in 0..512 {
@@ -402,7 +393,7 @@ impl TickThread {
         }
 
         let generation_budget = interval - interval / 4;
-        let finished = self.entities.generate_chunks(
+        self.entities.generate_chunks(
             &last_player_positions,
             &mut self.starting_player,
             self.config.full_detail_distance,
@@ -417,9 +408,6 @@ impl TickThread {
                 )
             },
         );
-        // Nice hack: This works because the workers submit their solid maps after submitting their meshes
-        self.initial_chunk_generation &= !(finished && !self.entities.live.is_empty())
-            || self.solid_map[0].len() != self.submitted_chunks.len();
 
         // tick measurement
         self.tick_count += 1;
@@ -453,7 +441,7 @@ impl TickThread {
             return;
         }
 
-        let pos = match self.valid_spawn_point() {
+        let pos = match spawn_point(self.config.spawn_point, &self.collider) {
             Ok(pos) => pos,
             Err(missing) => {
                 // Before the first spawn there is no player flood fill to load terrain.
@@ -487,51 +475,43 @@ impl TickThread {
             );
         }
     }
+}
 
-    /// Returns the validated spawn position or else the chunk missing to complete the search
-    fn valid_spawn_point(&mut self) -> Result<Vec3, IVec3> {
-        let collides = |(min, max): (IVec3, IVec3)| {
-            let lo = crate::chunk(min);
-            let hi = crate::chunk(max);
-            for x in lo.x..=hi.x {
-                for y in lo.y..=hi.y {
-                    for z in lo.z..=hi.z {
-                        let chunk = IVec3::new(x, y, z);
-                        if !self.collider.contains_key(&chunk) {
-                            return Err(chunk);
-                        }
+/// Returns the validated spawn position or else the chunk missing to complete the search
+fn spawn_point(
+    default_spawn_point: Vec3,
+    collider: &HashMap<IVec3, BitMap3D>,
+) -> Result<Vec3, IVec3> {
+    let collides = |(min, max): (IVec3, IVec3)| {
+        let lo = crate::chunk(min);
+        let hi = crate::chunk(max);
+        for x in lo.x..=hi.x {
+            for y in lo.y..=hi.y {
+                for z in lo.z..=hi.z {
+                    let chunk = IVec3::new(x, y, z);
+                    if !collider.contains_key(&chunk) {
+                        return Err(chunk);
                     }
                 }
             }
-            Ok(self.collider.volume_collides((min, max)))
-        };
-
-        // Check validity
-        let mut player = Aabb::player(self.last_spawn_point);
-        if !self.collider.volume_collides(player.blocks()) {
-            if player.is_on_ground(&self.collider) {
-                return Ok(self.last_spawn_point);
-            }
-
-            player.move_onto_floor(collides)?;
-            return Ok(player.player_pos());
         }
+        Ok(collider.volume_collides((min, max)))
+    };
 
-        // Conformed the unvalidity of the last spawn point
-        let mut player = Aabb::player(self.config.spawn_point);
-        if collides(player.blocks())? {
-            player.move_y(player.min.y.ceil() - player.min.y);
-            while collides(player.blocks())? {
-                player.move_y(1.0);
-            }
-            // The last blocking layer is directly beneath the feet.
-            return Ok(player.player_pos());
+    // Move the spawn point up out of blocks
+    let mut player = Aabb::player(default_spawn_point);
+    if collides(player.blocks())? {
+        player.move_y(player.min.y.ceil() - player.min.y);
+        while collides(player.blocks())? {
+            player.move_y(1.0);
         }
-
-        // A clear start can be just under a ceiling. Only probe below the feet.
-        player.move_onto_floor(collides)?;
-        Ok(player.player_pos())
+        // The last blocking layer is directly beneath the feet.
+        return Ok(player.player_pos());
     }
+
+    // Move it onto the floor
+    player.move_onto_floor(collides)?;
+    Ok(player.player_pos())
 }
 
 fn submit_chunk(
@@ -647,11 +627,11 @@ mod tests {
     fn spawn_waits_for_headroom_then_rests_on_the_surface() {
         let start = Vec3::new(0.5, 29.7, 0.5);
         let mut collider = HashMap::from([(IVec3::ZERO, [[u32::MAX; 32]; 32])]);
-        assert_eq!(spawn_position(start, &collider), Err(IVec3::Y));
+        assert_eq!(spawn_point(start, &collider), Err(IVec3::Y));
         collider.insert(IVec3::Y, [[0; 32]; 32]);
-        let pos = spawn_position(start, &collider).unwrap();
+        let pos = spawn_point(start, &collider).unwrap();
         assert_eq!(Aabb::player(pos).min, Vec3::Y * 32.);
-        assert_eq!(spawn_position(start + Vec3::Y * 12., &collider), Ok(pos));
+        assert_eq!(spawn_point(start + Vec3::Y * 12., &collider), Ok(pos));
     }
 
     #[test]
@@ -661,7 +641,7 @@ mod tests {
         blocks[0][4] = u32::MAX;
         let collider = HashMap::from([(IVec3::ZERO, blocks)]);
         let start = Vec3::new(0.5, 3.45, 0.5);
-        let pos = spawn_position(start, &collider).unwrap();
+        let pos = spawn_point(start, &collider).unwrap();
         assert_eq!(Aabb::player(pos).min.y, 1.);
     }
 
@@ -669,11 +649,11 @@ mod tests {
     fn spawn_checks_both_sides_of_a_chunk_edge_when_descending() {
         let start = Vec3::new(0., 8., 0.5);
         let mut collider = HashMap::from([(IVec3::ZERO, [[0; 32]; 32])]);
-        assert_eq!(spawn_position(start, &collider), Err(IVec3::NEG_X));
+        assert_eq!(spawn_point(start, &collider), Err(IVec3::NEG_X));
         let mut neighbor = [[0; 32]; 32];
         neighbor[31][2] = 1 << 31;
         collider.insert(IVec3::NEG_X, neighbor);
-        let pos = spawn_position(start, &collider).unwrap();
+        let pos = spawn_point(start, &collider).unwrap();
         assert_eq!(pos, Vec3::new(0., 5.375, 0.5));
     }
 
@@ -699,7 +679,7 @@ mod tests {
         let mut chunks = HashSet::new();
         for _ in 0..3 {
             let mut turn = true;
-            assert!(!entities.generate_chunks(
+            entities.generate_chunks(
                 &positions,
                 &mut start,
                 4.,
@@ -708,8 +688,8 @@ mod tests {
                 |chunk| {
                     chunks.insert(chunk);
                     true
-                }
-            ));
+                },
+            );
         }
         assert_eq!(start, 1);
         assert_eq!(
@@ -729,7 +709,7 @@ mod tests {
         entities.spawn(test_player(Vec3::Z * 320.));
         let positions = HashMap::from([(start, Vec3::ZERO)]);
         let mut attempts = Vec::new();
-        assert!(!entities.generate_chunks(
+        entities.generate_chunks(
             &positions,
             &mut start,
             4.,
@@ -738,8 +718,8 @@ mod tests {
             |chunk| {
                 attempts.push(chunk);
                 chunk != retry
-            }
-        ));
+            },
+        );
         assert_eq!(attempts[0], retry);
         assert!(attempts.len() > 1);
         assert_eq!(entities.live[&start].retry_chunk, Some(retry));
