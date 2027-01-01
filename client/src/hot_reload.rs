@@ -6,7 +6,7 @@ use std::{
 };
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use voxine::config::ConfigUpdate;
+use voxine::{config::ConfigUpdate, tick::Update};
 
 use crate::{
     FrameThread,
@@ -153,7 +153,7 @@ impl FrameThread<'_> {
     pub fn try_update_config_success(&mut self) -> bool {
         if let Some(pending) = &self.pending_config_update {
             let live_config = LiveConfig::from(pending);
-            let update = voxine::Update::ConfigUpdate(ConfigUpdate::from(&live_config));
+            let update = Update::ConfigUpdate(ConfigUpdate::from(&live_config));
             if self.tick_handle.updates_tx.push(update).is_ok() {
                 self.config.update(live_config);
                 self.gpu.set_present_mode(self.config.vsync.into());

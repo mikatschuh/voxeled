@@ -12,10 +12,11 @@ use crate::{
     sprite::{Playback, sample_sprites},
 };
 use voxine::{
-    ComposableGenerator, DeltaTime, EntityInputUpdate, Gen3D, InputSnapshot, Noise,
+    ComposableGenerator, DeltaTime, Gen3D, Noise,
     camera::{PlayerCamera, PlayerInput},
     config::TickConfig,
     frustum::Frustum,
+    tick::{EntityID, EntityInputUpdate, Update},
 };
 
 mod config;
@@ -39,7 +40,7 @@ struct FrameThread<'a> {
     delta_time: DeltaTime,
     gpu: gpu::Gpu<'a>,
 
-    tick_handle: voxine::TickHandle,
+    tick_handle: voxine::tick::TickHandle,
 
     /// Data surrounding the player or alternatively if the spawn command has to be retried
     player: Result<Player, bool>,
@@ -57,7 +58,7 @@ struct FrameThread<'a> {
     paused: bool,
 }
 
-const LOCAL_PLAYER_ID: usize = 0;
+const LOCAL_PLAYER_ID: EntityID = 0;
 #[derive(Debug)]
 struct Player {
     camera: PlayerCamera,
@@ -112,10 +113,11 @@ impl EventHandler for FrameThread<'static> {
                       },
                       voxine::VoxelTypes::Air,
                   ) */;
-        let mut tick_handle = voxine::tick_thread(TickConfig::from(&config), world_gen).unwrap();
+        let mut tick_handle =
+            voxine::tick::tick_thread(TickConfig::from(&config), world_gen).unwrap();
         let retry_spawning = tick_handle
             .updates_tx
-            .push(voxine::Update::SpawnPlayer {
+            .push(Update::SpawnPlayer {
                 id: LOCAL_PLAYER_ID,
             })
             .is_err();
@@ -196,7 +198,7 @@ impl EventHandler for FrameThread<'static> {
                         if self
                             .tick_handle
                             .updates_tx
-                            .push(voxine::Update::SpawnPlayer {
+                            .push(Update::SpawnPlayer {
                                 id: LOCAL_PLAYER_ID,
                             })
                             .is_ok()
@@ -269,17 +271,18 @@ impl EventHandler for FrameThread<'static> {
         } else {
             (Vec3::ZERO, false)
         };
+
         // Publish Player Input
-        self.tick_handle.input_tx.push_latest(InputSnapshot {
-            inputs: vec![EntityInputUpdate {
+        self.tick_handle
+            .input_tx
+            .push_latest(vec![EntityInputUpdate {
                 id: LOCAL_PLAYER_ID,
                 input: PlayerInput {
                     camera: player.camera,
                     input_vec,
                     jump_seq: player.jump_seq,
                 },
-            }],
-        });
+            }]);
         let latest = self.tick_handle.render_snapshot_rx.pop().ok();
         let now = Instant::now();
         let (snapshot, alpha) = player.playback.sample(now, latest);
@@ -355,9 +358,6 @@ impl FrameThread<'_> {
 
 impl Drop for FrameThread<'_> {
     fn drop(&mut self) {
-        self.tick_handle
-            .updates_tx
-            .push(voxine::Update::ShutDown)
-            .unwrap();
+        self.tick_handle.updates_tx.push(Update::ShutDown).unwrap();
     }
 }

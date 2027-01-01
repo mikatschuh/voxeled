@@ -5,8 +5,8 @@ use std::{
 
 use glam::{Vec2, Vec3};
 use voxine::{
-    RenderSnapshot,
     camera::{PlayerCamera, Rotation},
+    tick::RenderSnapshot,
 };
 
 use crate::{LOCAL_PLAYER_ID, gpu::PlayerSprite};
@@ -131,7 +131,7 @@ mod tests {
     use crate::config::ConfigFile;
 
     use super::*;
-    use voxine::{EntityUpdate, physics::Trajectory};
+    use voxine::{physics::Trajectory, tick::EntityUpdate};
 
     #[test]
     fn playback_keeps_advancing_across_early_and_late_publications() {

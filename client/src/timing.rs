@@ -1,17 +1,20 @@
 use glam::{Vec2, Vec3};
 use std::time::{Duration, Instant};
-use voxine::{RenderSnapshot, camera::PlayerCamera};
+use voxine::{
+    camera::PlayerCamera,
+    tick::{RenderSnapshot, TickID},
+};
 
 #[derive(Default)]
 pub struct Timing {
     pose: Option<(Vec3, Vec3)>,
     events: usize,
     mouse: Vec2,
-    previous: Option<(Instant, usize, Instant, Duration, f32)>,
+    previous: Option<(Instant, TickID, Instant, Duration, f32)>,
     frames: Vec<f64>,
     publications: Vec<f64>,
     errors: Vec<f64>,
-    skipped: usize,
+    skipped: TickID,
     clamped: usize,
     elapsed: Duration,
 }

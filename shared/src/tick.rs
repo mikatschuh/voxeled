@@ -1,23 +1,27 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    ops::Not,
     thread,
     time::{Duration, Instant},
 };
 
+use either::Either::{self, Left, Right};
 use glam::{IVec3, Vec3};
 use rtrb::RingBuffer;
 use tokio::io;
 
 use crate::{
-    Chunk, ComposableGenerator, MeshReceiver, MeshSender,
-    camera::{PlayerCamera, PlayerInput, Rotation},
+    Chunk, ChunkCoord, ComposableGenerator, MeshReceiver, MeshSender,
+    camera::{JumpSeq, PlayerInput, Rotation},
     chunk::ChunkID,
+    chunk_rounded,
     config::{ConfigUpdate, TickConfig, WorkerConfig},
     flood_fill::{SphereFiller, chunk_neighbors},
     mesh::MeshUpload,
     meshing::{BitMap2D, BitMap3D},
     mpsc,
     physics::{Aabb, Body, Trajectory, VoxelCollider},
+    replay::{EntityEvent, EntityEvents, EntityMap, InputFrame, PlayerEntity, ReplayBuffer},
     worker::{self, Context, Task},
     worker_pool::Threadpool,
     worker_spsc::WorkerSPMC,
@@ -25,8 +29,11 @@ use crate::{
 
 const MAX_LOD: usize = 16;
 
+pub type TickID = u64;
+pub type EntityID = u32;
+
 pub enum Update {
-    SpawnPlayer { id: usize },
+    SpawnPlayer { id: EntityID },
     ConfigUpdate(ConfigUpdate),
     ShutDown,
 }
@@ -34,7 +41,7 @@ pub enum Update {
 /// A snapshot containing all live entities.
 #[derive(Debug)]
 pub struct RenderSnapshot {
-    pub tick: usize,
+    pub tick: TickID,
     pub published: Instant,
     pub interval: Duration,
     pub entities: Vec<EntityUpdate>,
@@ -42,7 +49,7 @@ pub struct RenderSnapshot {
 
 #[derive(Debug)]
 pub struct EntityUpdate {
-    pub id: usize,
+    pub id: EntityID,
     pub path: Trajectory,
     pub rot_start: Rotation,
     pub rot_end: Rotation,
@@ -59,130 +66,79 @@ impl Trajectory {
     }
 }
 
-pub struct InputSnapshot {
-    pub inputs: Vec<EntityInputUpdate>,
+pub struct TickCorrection {
+    pub tick: TickID,
+    pub entities: Vec<CorrectedEntity>,
 }
 
+pub struct CorrectedEntity {
+    id: EntityID,
+    entity: PlayerEntity,
+}
+
+pub type InputSnapshot = Vec<EntityInputUpdate>;
 pub struct EntityInputUpdate {
-    pub id: usize,
+    pub id: EntityID,
     pub input: PlayerInput,
 }
 
 pub struct TickHandle {
     pub updates_tx: rtrb::Producer<Update>,
-    pub mesh_update_rx: Option<MeshReceiver>,
+    pub position_tx: Option<rtrb::Producer<TickCorrection>>,
     pub input_tx: mpsc::Sender<InputSnapshot>,
+
+    pub mesh_update_rx: Option<MeshReceiver>,
     pub render_snapshot_rx: mpsc::Receiver<RenderSnapshot>,
 }
 
-pub struct TickOwner {
-    pub updates_rx: rtrb::Consumer<Update>,
-    pub mesh_update_tx: Option<MeshSender>,
-    pub input_rx: mpsc::Receiver<InputSnapshot>,
-    pub render_snapshot_tx: mpsc::Sender<RenderSnapshot>,
-}
-
-pub struct PlayerEntity {
-    pub input: PlayerInput,
-    pub body: Body,
-    pub filler: SphereFiller,
+pub struct Filler {
+    id: EntityID,
+    center: Vec3,
+    filler: SphereFiller,
     retry_chunk: Option<ChunkID>,
 }
 
-fn chunk_rounded(body: &Body) -> Vec3 {
-    (body.pos() / 32.).round()
-}
-
-#[derive(Default)]
-struct Entities {
-    next_id: usize,
-    live: HashMap<usize, PlayerEntity>,
-}
-
-// Gameplay currently starts with only the local player.
-#[allow(dead_code)]
-impl Entities {
-    fn spawn(&mut self, entity: PlayerEntity) -> usize {
-        let id = self.next_id;
-        self.spawn_at_id(id, entity);
-        id
-    }
-
-    fn spawn_at_id(&mut self, id: usize, entity: PlayerEntity) {
-        self.live.insert(id, entity);
-        if id >= self.next_id {
-            self.next_id = id.checked_add(1).expect("entity IDs exhausted");
+/// Generates chunk generation tasks by fairly distributing time to every players filler.
+fn generate_chunks(
+    fillers: &mut VecDeque<Filler>,
+    full_detail_distance: f32,
+    generation_distance: f32,
+    mut has_time: impl FnMut() -> bool,
+    mut submit: impl FnMut(ChunkID) -> bool,
+) {
+    while let Some(mut filler) = fillers.pop_front() {
+        if !has_time() {
+            return;
         }
-    }
-
-    fn despawn(&mut self, id: usize) -> Option<PlayerEntity> {
-        self.live.remove(&id)
-    }
-
-    /// Generates chunk generation tasks by fairly distributing time to every players filler.
-    fn generate_chunks(
-        &mut self,
-        last_positions: &HashMap<usize, Vec3>,
-        starting_player: &mut usize,
-        full_detail_distance: f32,
-        generation_distance: f32,
-        mut has_time: impl FnMut() -> bool,
-        mut submit: impl FnMut(ChunkID) -> bool,
-    ) {
-        let mut fillers = self
-            .live
-            .iter_mut()
-            .filter_map(|(&id, player)| {
-                let center = chunk_rounded(&player.body);
-                if last_positions.get(&id) != Some(&center) {
-                    player.filler.restart(center);
-                    player.retry_chunk = None;
-                }
-                (player.retry_chunk.is_some() || !player.filler.candidates.is_empty())
-                    .then_some((id, center, player))
-            })
-            .collect::<VecDeque<_>>();
-
-        // Resume by player ID even if the active set changed between ticks.
-        if let Some(index) = fillers.iter().position(|(id, ..)| id == starting_player) {
-            fillers.rotate_left(index);
+        let chunk = filler.retry_chunk.take().or_else(|| {
+            filler
+                .filler
+                .advance(filler.center, full_detail_distance, generation_distance)
+        });
+        if let Some(chunk) = chunk
+            && !submit(chunk)
+        {
+            // Every worker rejected this LOD. Retry here next tick.
+            filler.retry_chunk = Some(chunk);
+            return;
         }
-
-        while let Some((id, center, player)) = fillers.pop_front() {
-            if !has_time() {
-                *starting_player = id;
-                return;
-            }
-            let chunk = player.retry_chunk.take().or_else(|| {
-                player
-                    .filler
-                    .advance(center, full_detail_distance, generation_distance)
-            });
-            if let Some(chunk) = chunk
-                && !submit(chunk)
-            {
-                // Every worker rejected this LOD. Retry here next tick.
-                player.retry_chunk = Some(chunk);
-                *starting_player = id;
-                return;
-            }
-            if !player.filler.candidates.is_empty() {
-                fillers.push_back((id, center, player));
-            }
+        if !filler.filler.candidates.is_empty() {
+            fillers.push_back(filler);
         }
     }
 }
 
+pub type Collider = HashMap<ChunkCoord, BitMap3D>;
 pub struct TickThread {
-    owner: TickOwner,
+    updates_rx: rtrb::Consumer<Update>,
     config: TickConfig,
     pending_worker_config_update: Option<WorkerConfig>,
 
     _threadpool: Threadpool<Context>,
     worker_tx: WorkerSPMC,
 
-    starting_player: usize,
-    players_left_to_spawn: VecDeque<usize>,
+    players_left_to_spawn: VecDeque<EntityID>,
+    fillers: VecDeque<Filler>,
 
     submitted_chunks: HashSet<ChunkID>,
     chunks: HashMap<ChunkID, Chunk>,
@@ -191,13 +147,17 @@ pub struct TickThread {
     solid_map: [HashMap<ChunkID, BitMap2D>; 6],
     solid_map_rx: mpsc::Receiver<(ChunkID, Box<[BitMap2D; 6]>)>,
 
-    collider: HashMap<IVec3, BitMap3D>,
+    collider: Collider,
     collider_rx: mpsc::Receiver<(IVec3, Box<[[u32; 32]; 32]>)>,
 
-    entities: Entities,
+    replay_buffer: ReplayBuffer,
+    position_rx: Option<rtrb::Consumer<TickCorrection>>,
+    input_rx: mpsc::Receiver<InputSnapshot>,
+    render_snapshot_tx: mpsc::Sender<RenderSnapshot>,
 
-    tick_count: usize,
-    last_tps_print: usize,
+    /// The [`TickID`] of the last completed tick
+    tick: TickID,
+    last_tps_print: TickID,
     time_window: Instant,
 }
 
@@ -205,7 +165,11 @@ impl TickThread {
     fn new(
         config: TickConfig,
         world_generator: ComposableGenerator,
-        frame_handle: TickOwner,
+        updates_rx: rtrb::Consumer<Update>,
+        mesh_update_tx: Option<MeshSender>,
+        position_rx: Option<rtrb::Consumer<TickCorrection>>,
+        input_rx: mpsc::Receiver<InputSnapshot>,
+        render_snapshot_tx: mpsc::Sender<RenderSnapshot>,
     ) -> Result<TickThread, io::Error> {
         let mut worker_tx = WorkerSPMC::new();
 
@@ -229,17 +193,17 @@ impl TickThread {
             collider_tx: collider_tx.clone(),
             solid_map_tx: solid_maps_tx.clone(),
 
-            meshes: frame_handle.mesh_update_tx.clone(),
+            meshes: mesh_update_tx.clone(),
         })?;
 
         let state = TickThread {
             pending_worker_config_update: None,
             chunks: HashMap::with_capacity(10_000),
-            starting_player: 0, // doesn't matter, we don't have any players yet
             players_left_to_spawn: VecDeque::new(),
+            fillers: VecDeque::new(),
             submitted_chunks: HashSet::with_capacity(10_000),
             collider: HashMap::<IVec3, BitMap3D>::with_capacity(10_000),
-            entities: Entities::default(),
+            replay_buffer: ReplayBuffer::default(),
             solid_map: [
                 HashMap::with_capacity(10_000),
                 HashMap::with_capacity(10_000),
@@ -248,10 +212,13 @@ impl TickThread {
                 HashMap::with_capacity(10_000),
                 HashMap::with_capacity(10_000),
             ],
-            tick_count: 0,
+            tick: 0,
             last_tps_print: 0,
             time_window: Instant::now(),
-            owner: frame_handle,
+            updates_rx,
+            position_rx,
+            input_rx,
+            render_snapshot_tx,
             chunk_rx,
             collider_rx,
             _threadpool,
@@ -267,9 +234,9 @@ impl TickThread {
     fn tick(&mut self) -> Result<(), ()> {
         let tick_start = Instant::now();
 
-        // update configs
-        for _ in 0..self.owner.updates_rx.slots() {
-            let Ok(update) = self.owner.updates_rx.pop() else {
+        // Receive Updates
+        for _ in 0..self.updates_rx.slots() {
+            let Ok(update) = self.updates_rx.pop() else {
                 break;
             };
             use Update::*;
@@ -305,62 +272,16 @@ impl TickThread {
             };
             self.collider.insert(chunk, *map);
         }
-        self.try_spawning_players();
 
-        let last_player_positions = self
-            .entities
-            .live
-            .iter()
-            .map(|(&id, p)| (id, chunk_rounded(&p.body)))
-            .collect::<HashMap<usize, Vec3>>();
+        let entity_events = self.try_spawning_players();
 
-        // Collect input from FrameHandle
-        let mut last_rotations = HashMap::new();
-        let jumping_entities: HashSet<usize> = self
-            .owner
-            .input_rx
-            .pop()
-            .map(|i| i.inputs)
-            .into_iter()
-            .flatten()
-            .filter_map(|EntityInputUpdate { id, input }| {
-                let entity = self.entities.live.get_mut(&id)?;
-                let jump = entity.input.jump_seq != input.jump_seq;
-                last_rotations.insert(id, entity.input.camera.rot);
-                entity.input = input;
-                jump.then_some(id)
-            })
-            .collect();
-
-        let entity_update = self
-            .entities
-            .live
-            .iter_mut()
-            .map(|(&id, entity)| (id, entity, jumping_entities.contains(&id)))
-            .map(|(id, entity, jump)| {
-                let camera = &entity.input.camera;
-                let path = entity.body.tick(
-                    interval.as_secs_f32(),
-                    camera,
-                    entity.input.input_vec,
-                    jump,
-                    &self.collider,
-                    &self.config.camera,
-                );
-                EntityUpdate {
-                    id,
-                    path,
-                    rot_start: last_rotations.remove(&id).unwrap_or(camera.rot),
-                    rot_end: camera.rot,
-                }
-            })
-            .collect();
-
-        self.owner.render_snapshot_tx.push_latest(RenderSnapshot {
-            tick: self.tick_count,
+        let (entity_updates, [t1, t2]) = self.tick_entities(entity_events, interval);
+        // End of observable tick
+        self.render_snapshot_tx.push_latest(RenderSnapshot {
+            tick: self.tick,
             published: Instant::now(),
             interval,
-            entities: entity_update,
+            entities: entity_updates,
         });
 
         // Give each output queue a turn before revisiting any of them.
@@ -384,10 +305,20 @@ impl TickThread {
             }
         }
 
+        self.fillers = std::mem::take(&mut self.fillers)
+            .into_iter()
+            .filter_map(|mut filler| {
+                let center = chunk_rounded(t2.get(&filler.id)?.body.pos());
+                if t1.get(&filler.id).is_none_or(|t1| t1.body.pos() != center) {
+                    filler.filler.restart(center);
+                    filler.retry_chunk = None;
+                }
+                Some(filler)
+            })
+            .collect();
         let generation_budget = interval - interval / 4;
-        self.entities.generate_chunks(
-            &last_player_positions,
-            &mut self.starting_player,
+        generate_chunks(
+            &mut self.fillers,
             self.config.full_detail_distance,
             self.config.total_generation_distance,
             || tick_start.elapsed() < generation_budget,
@@ -402,17 +333,17 @@ impl TickThread {
         );
 
         // tick measurement
-        self.tick_count += 1;
+        self.tick += 1;
         let time_elapsed = self.time_window.elapsed().as_secs_f64();
         if let Some(time_per_print) = self.config.print_tps_per
             && time_elapsed >= time_per_print
         {
             println!(
                 "tps  {}\tqueued-tasks  {}",
-                ((self.tick_count - self.last_tps_print) as f64 / time_elapsed).round() as usize,
+                ((self.tick - self.last_tps_print) as f64 / time_elapsed).round() as usize,
                 self.worker_tx.len()
             );
-            self.last_tps_print = self.tick_count;
+            self.last_tps_print = self.tick;
             self.time_window = Instant::now();
         }
 
@@ -428,9 +359,10 @@ impl TickThread {
         Ok(())
     }
 
-    fn try_spawning_players(&mut self) {
+    fn try_spawning_players(&mut self) -> EntityEvents {
+        let mut events = EntityEvents::new();
         if self.players_left_to_spawn.is_empty() {
-            return;
+            return events;
         }
 
         let pos = match spawn_point(self.config.spawn_point, &self.collider) {
@@ -443,29 +375,140 @@ impl TickThread {
                     &self.solid_map,
                     &mut self.worker_tx,
                 );
-                return;
+                return events;
             }
         };
         while let Some(id) = self.players_left_to_spawn.pop_front() {
-            if self.entities.live.is_empty() {
-                self.starting_player = id;
-            }
-
-            let body = Body::at(pos);
-            self.entities.spawn_at_id(
+            events.insert(
                 id,
-                PlayerEntity {
-                    input: PlayerInput {
-                        camera: PlayerCamera::new(0.0, 0.0, true, &self.config.camera),
-                        input_vec: Vec3::ZERO,
-                        jump_seq: 0,
-                    },
-                    filler: SphereFiller::new(chunk_rounded(&body), 10_000),
-                    retry_chunk: None,
-                    body,
-                },
+                EntityEvent::Spawn(PlayerEntity {
+                    rot: Rotation::new(0.0, 0.0),
+                    body: Body::at(pos),
+                }),
             );
         }
+        events
+    }
+
+    fn tick_entities(
+        &mut self,
+        events: EntityEvents,
+        interval: Duration,
+    ) -> (Vec<EntityUpdate>, [EntityMap; 2]) {
+        // collect inputs
+        let current_inputs = self.input_rx.pop().into_iter().flatten();
+        let input_frame: InputFrame = current_inputs.map(|e| (e.id, e.input)).collect(); // expects no duplicate inputs
+        self.replay_buffer.inputs.push_back(input_frame); // The current tick
+
+        // collect events
+        self.replay_buffer.entity_events.push_back(events);
+
+        // collect authoritative position updates
+        let mut corrections = vec![];
+        if let Some(position_rx) = &mut self.position_rx {
+            while let Ok(p) = position_rx.pop() {
+                corrections.push(p)
+            }
+        }
+        corrections.sort_by_cached_key(|p| p.tick);
+
+        /* // remove already overridden updates
+        let mut overridding_updates: HashSet<EntityID> = HashSet::new();
+        let from_latest_onwards = corrections.into_iter().rev();
+        from_latest_onwards.for_each(|mut position_update| {
+            position_update
+                .entities
+                .retain(|e| overridding_updates.insert(e.id));
+        }); */
+
+        let end_tick = self.tick + 1;
+        let start_tick = end_tick - self.replay_buffer.inputs.len() as TickID; // (+1) for the newly collected inputs
+        if let Some(first) = corrections.first()
+            && start_tick < first.tick
+        {
+            todo!(
+                "too early - no replay possible, reset everything to the point of correction, \
+                except when that is already overridden by later updates"
+            )
+        }
+
+        // write into better form
+        let mut ticks: Vec<HashMap<EntityID, PlayerEntity>> = vec![];
+        let mut initial_state = std::mem::take(&mut self.replay_buffer.start.owned_entities);
+        initial_state.extend(std::mem::take(
+            &mut self.replay_buffer.start.foreign_entities,
+        ));
+        let mut entities = ticks.insert_mut(0, initial_state);
+        let mut tick = start_tick;
+        for correction in corrections.iter_mut() {
+            while correction.tick > tick && tick < end_tick {
+                entities = ticks.insert_mut(ticks.len(), HashMap::new());
+                tick += 1;
+            }
+            entities.extend(
+                std::mem::take(&mut correction.entities)
+                    .into_iter()
+                    .map(|c| (c.id, c.entity)),
+            );
+        }
+        // fill up
+        for _ in tick..end_tick {
+            ticks.push(HashMap::new());
+        }
+        debug_assert!(ticks.len() >= 2);
+
+        let mut last_jump_seq: Either<&HashMap<EntityID, JumpSeq>, &InputFrame> =
+            Left(&self.replay_buffer.start_jump_seq); // Either would be more fitting
+
+        let mut paths: Vec<EntityUpdate> = vec![];
+        for i in 0..ticks.len() - 1 {
+            // sliding window
+            let (t1, t2) = ticks.split_at_mut(i + 1);
+            let t1 = &t1[0];
+            let t2 = &mut t2[0];
+
+            let inputs = &self.replay_buffer.inputs[i];
+            let mut events = self.replay_buffer.entity_events[i].clone();
+            for (&id, entity) in t1 {
+                if let Some(EntityEvent::Despawn) = events.remove(&id) {
+                    continue;
+                } else if t2.contains_key(&id) {
+                    continue;
+                }
+                let input = inputs.get(&id).unwrap();
+                let jump = last_jump_seq.either(
+                    |j| j.get(&id).is_some_and(|js| *js != input.jump_seq),
+                    |is| is.get(&id).is_some_and(|i| i.jump_seq != input.jump_seq),
+                );
+
+                let mut entity = entity.clone();
+                let path = entity.body.tick(
+                    interval.as_secs_f32(),
+                    &input.camera,
+                    input.input_vec,
+                    jump,
+                    &self.collider,
+                    &self.config.camera,
+                );
+                if i == (end_tick - start_tick - 1) as usize {
+                    paths.push(EntityUpdate {
+                        id,
+                        path,
+                        rot_start: entity.rot,
+                        rot_end: input.camera.rot,
+                    });
+                }
+                entity.rot = input.camera.rot;
+                t2.insert(id, entity);
+            }
+            for (id, event) in events {
+                if let EntityEvent::Spawn(entity) = event {
+                    t2.insert(id, entity);
+                }
+            }
+            last_jump_seq = Right(inputs)
+        }
+        (paths, ticks.last_chunk_mut::<2>().unwrap().clone())
     }
 }
 
@@ -490,7 +533,7 @@ fn spawn_point(
         Ok(collider.volume_collides((min, max)))
     };
 
-    // Move the spawn point up out of blocks
+    // Move the insert point up out of blocks
     let mut player = Aabb::player(default_spawn_point);
     if collides(player.blocks())? {
         player.move_y(player.min.y.ceil() - player.min.y);
@@ -542,24 +585,28 @@ pub fn tick_thread(
     let (input_tx, input_rx) = mpsc::new::<InputSnapshot>(1);
     let (render_snapshot_tx, render_snapshot_rx) = mpsc::new::<RenderSnapshot>(1);
 
-    let (mesh_update_tx, mesh_update_rx) = if config.generate_meshes {
-        let (a, b) = mpsc::new::<(ChunkID, MeshUpload)>(config.mesh_queue_cap);
-        (Some(a), Some(b))
-    } else {
-        (None, None)
-    };
-
-    let frame_handle = TickOwner {
-        updates_rx,
-        mesh_update_tx,
-        input_rx,
-        render_snapshot_tx,
-    };
+    let (position_tx, position_rx) = config
+        .authoritative
+        .not()
+        .then(|| RingBuffer::new(8))
+        .unzip();
+    let (mesh_update_tx, mesh_update_rx) = config
+        .generate_meshes
+        .then(|| mpsc::new::<(ChunkID, MeshUpload)>(config.mesh_queue_cap))
+        .unzip();
 
     thread::Builder::new()
         .name("tick thread".to_owned())
         .spawn(move || -> Result<(), io::Error> {
-            let mut state = TickThread::new(config, world_generator, frame_handle)?;
+            let mut state = TickThread::new(
+                config,
+                world_generator,
+                updates_rx,
+                mesh_update_tx,
+                position_rx,
+                input_rx,
+                render_snapshot_tx,
+            )?;
             loop {
                 if state.tick().is_err() {
                     break;
@@ -571,6 +618,7 @@ pub fn tick_thread(
 
     Ok(TickHandle {
         updates_tx,
+        position_tx,
         input_tx,
         render_snapshot_rx,
         mesh_update_rx,
@@ -661,18 +709,20 @@ mod tests {
 
     #[test]
     fn generation_resumes_with_the_next_player_after_a_short_tick() {
-        let mut entities = Entities::default();
+        let mut entities = HashMap::default();
         let centers = [Vec3::ZERO, Vec3::X * 10., Vec3::Z * 10.];
         let mut positions = HashMap::new();
-        for center in centers {
-            positions.insert(entities.spawn(test_player(center * 32.)), center);
+        for (i, center) in centers.into_iter().enumerate() {
+            entities.insert(i as EntityID, test_player(center * 32.));
+            positions.insert(i as EntityID, center);
         }
         let mut start = 1;
         let mut chunks = HashSet::new();
         for _ in 0..3 {
             let mut turn = true;
-            entities.generate_chunks(
+            generate_chunks(
                 &positions,
+                &mut entities,
                 &mut start,
                 4.,
                 8.,
@@ -692,17 +742,19 @@ mod tests {
 
     #[test]
     fn blocked_final_retry_survives_another_players_restart() {
-        let mut entities = Entities::default();
+        let mut entities = HashMap::default();
         let mut player = test_player(Vec3::ZERO);
         player.filler.candidates.clear();
         let retry = ChunkID::from_pos(Vec3::X, 0);
         player.retry_chunk = Some(retry);
-        let mut start = entities.spawn(player);
-        entities.spawn(test_player(Vec3::Z * 320.));
+        entities.insert(0, player);
+        let mut start = 0;
+        entities.insert(1, test_player(Vec3::Z * 320.));
         let positions = HashMap::from([(start, Vec3::ZERO)]);
         let mut attempts = Vec::new();
-        entities.generate_chunks(
+        generate_chunks(
             &positions,
+            &mut entities,
             &mut start,
             4.,
             1.,
@@ -713,11 +765,12 @@ mod tests {
             },
         );
         assert_eq!(attempts, [retry]);
-        assert_eq!(entities.live[&start].retry_chunk, Some(retry));
+        assert_eq!(entities[&start].retry_chunk, Some(retry));
 
         attempts.clear();
-        entities.generate_chunks(
+        generate_chunks(
             &positions,
+            &mut entities,
             &mut start,
             4.,
             1.,
@@ -728,23 +781,7 @@ mod tests {
             },
         );
         assert!(attempts.starts_with(&[retry, ChunkID::from_pos(Vec3::Z * 10., 0)]));
-        assert_eq!(entities.live[&start].retry_chunk, None);
-    }
-
-    #[test]
-    fn despawning_preserves_other_ids() {
-        let mut entities = Entities::default();
-        entities.spawn_at_id(0, test_player(Vec3::ZERO));
-        let first = entities.spawn(test_player(Vec3::X));
-        let middle = entities.spawn(test_player(Vec3::Y));
-        let last = entities.spawn(test_player(Vec3::Z));
-        assert_ne!(first, 0);
-        assert_eq!(entities.despawn(middle).unwrap().body.pos(), Vec3::Y);
-        let new = entities.spawn(test_player(Vec3::ZERO));
-        assert_ne!(new, middle);
-        assert_eq!(entities.live[&first].body.pos(), Vec3::X);
-        assert_eq!(entities.live[&last].body.pos(), Vec3::Z);
-        assert!(!entities.live.contains_key(&middle));
+        assert_eq!(entities[&start].retry_chunk, None);
     }
 
     #[test]

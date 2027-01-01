@@ -1,3 +1,5 @@
+//! We verified that display capture results in way more consistent frame times
+
 use super::ns_window;
 use core_graphics::display::{
     CGDisplay, CGDisplayCapture, CGDisplayRelease, CGShieldingWindowLevel,

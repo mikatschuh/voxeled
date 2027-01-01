@@ -26,6 +26,7 @@ pub struct TickConfig {
     pub solid_map_queue_cap: usize,
 
     pub generate_meshes: bool,
+    pub authoritative: bool,
 }
 
 /// This are the parts of the configuration of the tick thread that can be changed live

@@ -6,6 +6,7 @@ pub mod error;
 pub mod frustum;
 pub mod mpsc;
 pub mod physics;
+pub mod tick;
 
 mod bitvec;
 mod chunk;
@@ -13,7 +14,7 @@ mod flood_fill;
 mod mesh;
 mod meshing;
 mod random;
-mod tick;
+mod replay;
 mod worker;
 mod worker_pool;
 mod worker_spsc;
@@ -26,12 +27,17 @@ pub fn block(v: Vec3) -> IVec3 {
     v.floor().as_ivec3()
 }
 
-pub fn chunk(block: IVec3) -> IVec3 {
-    IVec3::from_array(
+pub type ChunkCoord = IVec3;
+pub fn chunk(block: IVec3) -> ChunkCoord {
+    ChunkCoord::from_array(
         block
             .to_array()
             .map(|v| v.div_euclid(chunk::CHUNK_SIZE as i32)),
     )
+}
+
+pub fn chunk_rounded(pos: Vec3) -> Vec3 {
+    (pos / 32.).round()
 }
 
 pub fn block_axis(n: f32) -> i32 {
@@ -46,10 +52,6 @@ pub use flood_fill::SphereFiller;
 pub use mesh::{Instance, MeshUpload, TextureID};
 pub use mpsc::{Receiver as MpscReceiver, Sender as MpscSender, new as mpsc_channel};
 pub use random::Noise;
-pub use tick::{
-    EntityInputUpdate, EntityUpdate, InputSnapshot, PlayerEntity, RenderSnapshot, TickHandle,
-    Update, tick_thread,
-};
 pub use time::DeltaTime;
 pub use voxel::VoxelTypes;
 pub use world_gen::{

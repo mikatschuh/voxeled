@@ -289,6 +289,7 @@ impl From<&Config> for TickConfig {
             solid_map_queue_cap: value.solid_map_queue_cap,
 
             generate_meshes: true,
+            authoritative: false,
         }
     }
 }

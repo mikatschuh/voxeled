@@ -30,13 +30,14 @@ pub struct CameraConfig {
     pub sensitivity: f32,
 }
 
+pub type JumpSeq = u64;
 #[derive(Debug, Clone, Copy)]
 pub struct PlayerInput {
     pub camera: PlayerCamera,
     /// We trust that this is already normalized because of potential gamepad input
     pub input_vec: Vec3,
     /// Absolute counter so later render frames cannot overwrite a press.
-    pub jump_seq: u64,
+    pub jump_seq: JumpSeq,
 }
 
 impl Body {
@@ -93,13 +94,7 @@ impl PlayerCamera {
             free_cam,
             input_acc: config.default_input_acc,
 
-            rot: Rotation {
-                yaw,
-                pitch,
-                inverted: false,
-                dir: Vec3::ZERO,
-                up: Vec3::Y,
-            },
+            rot: Rotation::new(yaw, pitch),
         };
 
         controller.rot.normalize_angles();
@@ -141,6 +136,16 @@ impl PlayerCamera {
 }
 
 impl Rotation {
+    pub fn new(yaw: f32, pitch: f32) -> Self {
+        Self {
+            yaw,
+            pitch,
+            inverted: false,
+            dir: Vec3::ZERO,
+            up: Vec3::Y,
+        }
+    }
+
     /// Rotates the camera by the given angle scaled by camera sensitivity.
     pub fn rotate(&mut self, angle: Vec2) {
         let control_sign = self.control_sign();
