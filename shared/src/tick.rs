@@ -5,14 +5,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use either::Either::{self, Left, Right};
 use glam::{IVec3, Vec3};
 use rtrb::RingBuffer;
 use tokio::io;
 
 use crate::{
     Chunk, ChunkCoord, ComposableGenerator, MeshReceiver, MeshSender,
-    camera::{JumpSeq, PlayerCamera, PlayerInput, Rotation},
+    camera::{PlayerInput, Rotation},
     chunk::ChunkID,
     chunk_rounded,
     config::{ConfigUpdate, TickConfig, WorkerConfig},
@@ -117,7 +116,7 @@ fn update_fillers(fillers: &mut VecDeque<Filler>, previous: &EntityMap, mut curr
         let center = chunk_rounded(player.body.pos());
         if previous
             .get(&id)
-            .is_none_or(|p| chunk_rounded(p.body.pos()) == center)
+            .is_none_or(|p| chunk_rounded(p.body.pos()) != center)
         {
             fillers.push_back(Filler {
                 id,
@@ -458,10 +457,7 @@ impl TickThread {
 
         // write into better form
         let mut ticks: Vec<HashMap<EntityID, PlayerEntity>> = vec![];
-        let mut initial_state = std::mem::take(&mut self.replay_buffer.start.owned_entities);
-        initial_state.extend(std::mem::take(
-            &mut self.replay_buffer.start.foreign_entities,
-        ));
+        let initial_state = self.replay_buffer.start.clone();
         let mut entities = ticks.insert_mut(0, initial_state);
         let mut tick = start_tick;
         for correction in corrections.iter_mut() {
@@ -481,78 +477,14 @@ impl TickThread {
         }
         debug_assert!(ticks.len() >= 2);
 
-        let mut last_jump_seq: Either<&HashMap<EntityID, JumpSeq>, &InputFrame> =
-            Left(&self.replay_buffer.start_jump_seq); // Either would be more fitting
-
-        let mut paths: Vec<EntityUpdate> = vec![];
-        for i in 0..ticks.len() - 1 {
-            // sliding window
-            let (t1, t2) = ticks.split_at_mut(i + 1);
-            let t1 = &t1[i];
-            let t2 = &mut t2[0];
-
-            let inputs = &self.replay_buffer.inputs[i];
-            let mut events = self.replay_buffer.entity_events[i].clone();
-            for (&id, entity) in t1 {
-                if let Some(EntityEvent::Despawn) = events.remove(&id) {
-                    continue;
-                } else if t2.contains_key(&id) {
-                    continue;
-                }
-                let last_jump_seq = last_jump_seq.either(
-                    |j| j.get(&id).cloned(),
-                    |is| is.get(&id).map(|p| p.jump_seq),
-                );
-                let (input, jump) = inputs.get(&id).map_or_else(
-                    || {
-                        (
-                            PlayerInput {
-                                camera: PlayerCamera::new(entity.rot, false, &self.config.camera),
-                                input_vec: Vec3::ZERO,
-                                jump_seq: 0,
-                            },
-                            false,
-                        )
-                    },
-                    |i| (*i, last_jump_seq.is_some_and(|j| j != i.jump_seq)),
-                );
-
-                let mut entity = entity.clone();
-                let path = entity.body.tick(
-                    interval.as_secs_f32(),
-                    &input.camera,
-                    input.input_vec,
-                    jump,
-                    &self.collider,
-                    &self.config.camera,
-                );
-                if i == (end_tick - start_tick - 1) as usize {
-                    paths.push(EntityUpdate {
-                        id,
-                        path,
-                        rot_start: entity.rot,
-                        rot_end: input.camera.rot,
-                    });
-                }
-                entity.rot = input.camera.rot;
-                t2.insert(id, entity);
-            }
-            for (id, event) in events {
-                if let EntityEvent::Spawn(entity) = event {
-                    if i == (end_tick - start_tick - 1) as usize {
-                        paths.push(EntityUpdate {
-                            id,
-                            path: Trajectory::stationary(entity.body.pos().as_dvec3()),
-                            rot_start: entity.rot,
-                            rot_end: entity.rot,
-                        });
-                    }
-                    t2.insert(id, entity);
-                }
-            }
-            last_jump_seq = Right(inputs)
-        }
-        (paths, ticks.last_chunk_mut::<2>().unwrap().clone())
+        let paths = self.replay_buffer.replay(
+            &mut ticks,
+            interval,
+            &self.collider,
+            &self.config.camera,
+            self.config.max_replay,
+        );
+        (paths, ticks.last_chunk::<2>().unwrap().clone())
     }
 }
 
@@ -669,7 +601,7 @@ pub fn tick_thread(
     })
 }
 
-fn tick_interval(target_tps: f64) -> Duration {
+pub fn tick_interval(target_tps: f64) -> Duration {
     Duration::try_from_secs_f64(target_tps.recip())
         .ok()
         .filter(|interval| !interval.is_zero())
@@ -678,12 +610,82 @@ fn tick_interval(target_tps: f64) -> Duration {
 
 #[cfg(test)]
 mod tests {
+    use crate::camera::{CameraConfig, PlayerCamera};
+
     use super::*;
 
     fn player(pos: Vec3) -> PlayerEntity {
         PlayerEntity {
             body: Body::at(pos),
             rot: Rotation::new(0., 0.),
+        }
+    }
+
+    #[test]
+    fn trimming_replay_preserves_the_player_and_motion_until_despawn() {
+        let camera = CameraConfig {
+            drag: 1.,
+            voxel_friction: 0.,
+            voxel_restitution: 0.,
+            jump_impulse: 12.,
+            gravity: 30.,
+            default_input_acc: 25.,
+            max_input_acc_multiple: 1.,
+            input_acc_change_sensitivity: 1.,
+            air_control: 1.,
+            sensitivity: 1.,
+        };
+        let collider = Collider::new();
+        let mut buffers = [
+            ReplayBuffer::default(),
+            ReplayBuffer::default(),
+            ReplayBuffer::default(),
+        ];
+        for frame in 0..10 {
+            let events = match frame {
+                1 => EntityEvents::from([(7, EntityEvent::Spawn(player(Vec3::Y * 10.)))]),
+                8 => EntityEvents::from([(7, EntityEvent::Despawn)]),
+                _ => EntityEvents::new(),
+            };
+            let mut inputs = InputFrame::new();
+            if (2..8).contains(&frame) {
+                inputs.insert(
+                    7,
+                    PlayerInput {
+                        camera: PlayerCamera::new(
+                            crate::camera::Rotation::new(0., 0.),
+                            false,
+                            &camera,
+                        ),
+                        input_vec: Vec3::X,
+                        jump_seq: frame,
+                    },
+                );
+            }
+            let mut expected = None;
+            for (buffer, limit) in buffers.iter_mut().zip([usize::MAX, 2, 0]) {
+                buffer.inputs.push_back(inputs.clone());
+                buffer.entity_events.push_back(events.clone());
+                let mut ticks = vec![buffer.start.clone()];
+                ticks.resize_with(buffer.inputs.len() + 1, EntityMap::new);
+                let paths =
+                    buffer.replay(&mut ticks, tick_interval(60.), &collider, &camera, limit);
+                assert_eq!(buffer.inputs.len(), limit.min(frame as usize + 1));
+                assert_eq!(buffer.entity_events.len(), buffer.inputs.len());
+                assert_eq!(paths.len(), usize::from((1..8).contains(&frame)));
+                if let Some(update) = paths.first() {
+                    assert_eq!(update.id, 7);
+                    let segment = [update.path.sample(0.), update.path.sample(1.)];
+                    assert_eq!(
+                        segment,
+                        *expected.get_or_insert(segment),
+                        "frame {frame}, limit {limit}"
+                    );
+                }
+                if frame == 6 && limit == 2 {
+                    assert_eq!(buffer.start_jump_seq[&7], 4);
+                }
+            }
         }
     }
 

@@ -41,6 +41,7 @@ pub struct ConfigFile {
     pub print_tps: bool,
     pub print_tps_per: Option<f64>,
     pub target_tps: f64,
+    pub max_replay: usize,
 
     pub camera: CameraConfig,
 
@@ -78,6 +79,7 @@ pub struct Config {
 
     pub print_tps_per: Option<f64>,
     pub target_tps: f64,
+    pub max_replay: usize,
 
     pub camera: CameraConfig,
     pub window_mode: WindowMode,
@@ -195,6 +197,7 @@ impl ConfigFile {
                 None
             },
             target_tps: self.target_tps,
+            max_replay: self.max_replay,
 
             camera: self.camera,
             window_mode: self.window_mode,
@@ -277,6 +280,7 @@ impl From<&Config> for TickConfig {
             target_tps: value.target_tps,
             spawn_point: value.spawn_point,
             camera: value.camera.clone(),
+            max_replay: value.max_replay,
 
             worker_count: value.worker_count,
 

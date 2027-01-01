@@ -295,7 +295,7 @@ impl EventHandler for FrameThread<'static> {
             &mut self.sprites,
             player.camera_detatched.then_some(camera),
         )
-        .expect("Player can't respawn");
+        .expect("Player can't despawn");
         if let Some(timing) = &mut self.timing {
             timing.record(now, snapshot, alpha, pos, camera, self.gpu.focal_pixels());
         }
