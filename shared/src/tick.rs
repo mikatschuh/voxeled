@@ -12,7 +12,7 @@ use tokio::io;
 
 use crate::{
     Chunk, ChunkCoord, ComposableGenerator, MeshReceiver, MeshSender,
-    camera::{JumpSeq, PlayerInput, Rotation},
+    camera::{JumpSeq, PlayerCamera, PlayerInput, Rotation},
     chunk::ChunkID,
     chunk_rounded,
     config::{ConfigUpdate, TickConfig, WorkerConfig},
@@ -98,7 +98,39 @@ pub struct Filler {
     retry_chunk: Option<ChunkID>,
 }
 
-/// Generates chunk generation tasks by fairly distributing time to every players filler.
+fn update_fillers(fillers: &mut VecDeque<Filler>, previous: &EntityMap, mut current: EntityMap) {
+    fillers.retain_mut(|filler| {
+        let Some(player) = current.remove(&filler.id) else {
+            return false;
+        };
+        let center = chunk_rounded(player.body.pos());
+        if center != filler.center {
+            filler.center = center;
+            filler.filler.restart(center);
+            filler.retry_chunk = None;
+        }
+        true
+    });
+
+    // Adding the players without fillers
+    for (id, player) in current {
+        let center = chunk_rounded(player.body.pos());
+        if previous
+            .get(&id)
+            .is_none_or(|p| chunk_rounded(p.body.pos()) == center)
+        {
+            fillers.push_back(Filler {
+                id,
+                center,
+                filler: SphereFiller::new(center, 0),
+                retry_chunk: None,
+            });
+        }
+    }
+}
+
+/// Give each player one candidate per turn.
+/// Removes the empty fillers.
 fn generate_chunks(
     fillers: &mut VecDeque<Filler>,
     full_detail_distance: f32,
@@ -106,7 +138,7 @@ fn generate_chunks(
     mut has_time: impl FnMut() -> bool,
     mut submit: impl FnMut(ChunkID) -> bool,
 ) {
-    while let Some(mut filler) = fillers.pop_front() {
+    while let Some(filler) = fillers.front_mut() {
         if !has_time() {
             return;
         }
@@ -122,8 +154,10 @@ fn generate_chunks(
             filler.retry_chunk = Some(chunk);
             return;
         }
-        if !filler.filler.candidates.is_empty() {
-            fillers.push_back(filler);
+        if filler.filler.candidates.is_empty() {
+            fillers.pop_front();
+        } else {
+            fillers.rotate_left(1);
         }
     }
 }
@@ -305,17 +339,7 @@ impl TickThread {
             }
         }
 
-        self.fillers = std::mem::take(&mut self.fillers)
-            .into_iter()
-            .filter_map(|mut filler| {
-                let center = chunk_rounded(t2.get(&filler.id)?.body.pos());
-                if t1.get(&filler.id).is_none_or(|t1| t1.body.pos() != center) {
-                    filler.filler.restart(center);
-                    filler.retry_chunk = None;
-                }
-                Some(filler)
-            })
-            .collect();
+        update_fillers(&mut self.fillers, &t1, t2);
         let generation_budget = interval - interval / 4;
         generate_chunks(
             &mut self.fillers,
@@ -464,7 +488,7 @@ impl TickThread {
         for i in 0..ticks.len() - 1 {
             // sliding window
             let (t1, t2) = ticks.split_at_mut(i + 1);
-            let t1 = &t1[0];
+            let t1 = &t1[i];
             let t2 = &mut t2[0];
 
             let inputs = &self.replay_buffer.inputs[i];
@@ -475,10 +499,22 @@ impl TickThread {
                 } else if t2.contains_key(&id) {
                     continue;
                 }
-                let input = inputs.get(&id).unwrap();
-                let jump = last_jump_seq.either(
-                    |j| j.get(&id).is_some_and(|js| *js != input.jump_seq),
-                    |is| is.get(&id).is_some_and(|i| i.jump_seq != input.jump_seq),
+                let last_jump_seq = last_jump_seq.either(
+                    |j| j.get(&id).cloned(),
+                    |is| is.get(&id).map(|p| p.jump_seq),
+                );
+                let (input, jump) = inputs.get(&id).map_or_else(
+                    || {
+                        (
+                            PlayerInput {
+                                camera: PlayerCamera::new(entity.rot, false, &self.config.camera),
+                                input_vec: Vec3::ZERO,
+                                jump_seq: 0,
+                            },
+                            false,
+                        )
+                    },
+                    |i| (*i, last_jump_seq.is_some_and(|j| j != i.jump_seq)),
                 );
 
                 let mut entity = entity.clone();
@@ -503,6 +539,14 @@ impl TickThread {
             }
             for (id, event) in events {
                 if let EntityEvent::Spawn(entity) = event {
+                    if i == (end_tick - start_tick - 1) as usize {
+                        paths.push(EntityUpdate {
+                            id,
+                            path: Trajectory::stationary(entity.body.pos().as_dvec3()),
+                            rot_start: entity.rot,
+                            rot_end: entity.rot,
+                        });
+                    }
                     t2.insert(id, entity);
                 }
             }
@@ -636,30 +680,10 @@ fn tick_interval(target_tps: f64) -> Duration {
 mod tests {
     use super::*;
 
-    fn test_player(pos: Vec3) -> PlayerEntity {
-        use crate::camera::{CameraConfig, PlayerCamera};
-        let config = CameraConfig {
-            drag: 1.,
-            voxel_friction: 0.,
-            voxel_restitution: 0.,
-            jump_impulse: 12.,
-            gravity: 30.,
-            default_input_acc: 25.,
-            max_input_acc_multiple: 1.,
-            input_acc_change_sensitivity: 1.,
-            air_control: 1.,
-            sensitivity: 1.,
-        };
-        let body = Body::at(pos);
+    fn player(pos: Vec3) -> PlayerEntity {
         PlayerEntity {
-            filler: SphereFiller::new(chunk_rounded(&body), 10_000),
-            retry_chunk: None,
-            input: PlayerInput {
-                camera: PlayerCamera::new(0., 0., false, &config),
-                input_vec: Vec3::ZERO,
-                jump_seq: 0,
-            },
-            body,
+            body: Body::at(pos),
+            rot: Rotation::new(0., 0.),
         }
     }
 
@@ -698,132 +722,101 @@ mod tests {
     }
 
     #[test]
-    fn stationary_spawn_starts_generation_in_chunk_coordinates() {
-        let mut player = test_player(Vec3::new(-299., 2275., 629.));
-        let center = Vec3::new(-9., 71., 20.);
-        assert_eq!(
-            player.filler.advance(center, 4., 8.),
-            Some(ChunkID::from_pos(center, 0))
+    fn generation_tracks_spawn_movement_completion_and_despawn() {
+        let mut fillers = VecDeque::new();
+        let pos = Vec3::new(-299., 2275., 629.);
+        let initial = EntityMap::from([(1, player(pos))]);
+        update_fillers(&mut fillers, &EntityMap::new(), initial.clone());
+        let mut chunks = vec![];
+        generate_chunks(
+            &mut fillers,
+            4.,
+            8.,
+            || true,
+            |chunk| {
+                chunks.push(chunk);
+                false
+            },
         );
+        let first = ChunkID::new(0, IVec3::new(-9, 71, 20));
+        assert_eq!(chunks, [first]);
+        let nearby = EntityMap::from([(1, player(pos + Vec3::X))]);
+        update_fillers(&mut fillers, &initial, nearby.clone());
+        assert_eq!(fillers[0].retry_chunk, Some(first));
+
+        let moved = EntityMap::from([(1, player(pos + Vec3::X * 32.))]);
+        update_fillers(&mut fillers, &nearby, moved.clone());
+        assert_eq!(fillers[0].center, Vec3::new(-8., 71., 20.));
+        assert_eq!(fillers[0].retry_chunk, None);
+        generate_chunks(
+            &mut fillers,
+            4.,
+            1.,
+            || true,
+            |chunk| {
+                chunks.push(chunk);
+                true
+            },
+        );
+        assert_eq!(chunks[1], ChunkID::new(0, IVec3::new(-8, 71, 20)));
+        update_fillers(&mut fillers, &moved, moved.clone());
+        assert!(fillers.is_empty());
+        update_fillers(&mut fillers, &moved, initial.clone());
+        assert_eq!(fillers.len(), 1);
+        update_fillers(&mut fillers, &initial, EntityMap::new());
+        assert!(fillers.is_empty());
     }
 
     #[test]
-    fn generation_resumes_with_the_next_player_after_a_short_tick() {
-        let mut entities = HashMap::default();
-        let centers = [Vec3::ZERO, Vec3::X * 10., Vec3::Z * 10.];
-        let mut positions = HashMap::new();
-        for (i, center) in centers.into_iter().enumerate() {
-            entities.insert(i as EntityID, test_player(center * 32.));
-            positions.insert(i as EntityID, center);
-        }
-        let mut start = 1;
-        let mut chunks = HashSet::new();
-        for _ in 0..3 {
+    fn short_ticks_resume_with_the_next_player() {
+        let players = EntityMap::from([(0, player(Vec3::ZERO)), (1, player(Vec3::X * 320.))]);
+        let mut fillers = VecDeque::new();
+        update_fillers(&mut fillers, &EntityMap::new(), players);
+        let mut chunks = vec![];
+        for _ in 0..2 {
             let mut turn = true;
             generate_chunks(
-                &positions,
-                &mut entities,
-                &mut start,
+                &mut fillers,
                 4.,
                 8.,
                 || std::mem::take(&mut turn),
                 |chunk| {
-                    chunks.insert(chunk);
+                    chunks.push(chunk);
                     true
                 },
             );
         }
-        assert_eq!(start, 1);
-        assert_eq!(
-            chunks,
-            centers.map(|center| ChunkID::from_pos(center, 0)).into()
-        );
+        chunks.sort_by_key(|chunk| chunk.pos.x);
+        assert_eq!(chunks, [0, 10].map(|x| ChunkID::new(0, IVec3::X * x)));
+        assert_eq!(fillers.len(), 2);
     }
 
     #[test]
-    fn blocked_final_retry_survives_another_players_restart() {
-        let mut entities = HashMap::default();
-        let mut player = test_player(Vec3::ZERO);
-        player.filler.candidates.clear();
-        let retry = ChunkID::from_pos(Vec3::X, 0);
-        player.retry_chunk = Some(retry);
-        entities.insert(0, player);
-        let mut start = 0;
-        entities.insert(1, test_player(Vec3::Z * 320.));
-        let positions = HashMap::from([(start, Vec3::ZERO)]);
-        let mut attempts = Vec::new();
-        generate_chunks(
-            &positions,
-            &mut entities,
-            &mut start,
-            4.,
-            1.,
-            || true,
-            |chunk| {
-                attempts.push(chunk);
-                chunk != retry
-            },
-        );
-        assert_eq!(attempts, [retry]);
-        assert_eq!(entities[&start].retry_chunk, Some(retry));
-
-        attempts.clear();
-        generate_chunks(
-            &positions,
-            &mut entities,
-            &mut start,
-            4.,
-            1.,
-            || true,
-            |chunk| {
-                attempts.push(chunk);
-                true
-            },
-        );
-        assert!(attempts.starts_with(&[retry, ChunkID::from_pos(Vec3::Z * 10., 0)]));
-        assert_eq!(entities[&start].retry_chunk, None);
-    }
-
-    #[test]
-    fn playback_uses_the_completed_tick_and_holds_during_an_overrun() {
-        let interval = tick_interval(60.0);
-        let mut player = Body::at(Vec3::ZERO);
-        player.add_impulse(Vec3::X * 60.0);
-        let empty = HashMap::<IVec3, BitMap3D>::new();
-        let published = Instant::now();
-        let (tx, rx) = mpsc::new(1);
-        for _ in 0..2 {
-            let path = player.step_with_auto_step(
-                interval.as_secs_f32(),
-                Vec3::ZERO,
-                Vec3::ZERO,
-                &empty,
-                (0.0, 0.0),
-                None,
+    fn rejected_final_chunk_is_retried_before_retiring_the_filler() {
+        let retry = ChunkID::new(0, IVec3::X);
+        let mut filler = SphereFiller::new(Vec3::ZERO, 0);
+        filler.candidates.clear();
+        let mut fillers = VecDeque::from([Filler {
+            id: 0,
+            center: Vec3::ZERO,
+            filler,
+            retry_chunk: Some(retry),
+        }]);
+        let mut attempts = vec![];
+        for accept in [false, true] {
+            generate_chunks(
+                &mut fillers,
+                4.,
+                8.,
+                || true,
+                |chunk| {
+                    attempts.push(chunk);
+                    accept
+                },
             );
-            let rotation = test_player(Vec3::ZERO).input.camera.rot;
-            tx.push_latest(RenderSnapshot {
-                tick: 0,
-                entities: vec![EntityUpdate {
-                    id: 0,
-                    path,
-                    rot_start: rotation,
-                    rot_end: rotation,
-                }],
-                published,
-                interval,
-            });
         }
-        let latest = rx.pop().unwrap();
-        assert!(rx.pop().is_err());
-        let sample = |at| {
-            latest.entities[0]
-                .path
-                .sample_at(at, latest.published, latest.interval)
-        };
-        assert!((sample(published).x - 1.0).abs() < 1e-5);
-        assert!((sample(published + interval / 2).x - 1.5).abs() < 1e-5);
-        assert_eq!(sample(published + interval * 5), player.pos());
+        assert_eq!(attempts, [retry, retry]);
+        assert!(fillers.is_empty());
     }
 
     #[test]

@@ -609,8 +609,8 @@ mod tests {
 
     #[test]
     fn impulses_accumulate_and_are_applied_once() {
-        for fps in [30.0, 60.0, 240.0] {
-            let dt: f32 = 1.0 / fps;
+        for tps in [30.0, 60.0, 240.0] {
+            let dt: f32 = 1.0 / tps;
             let mut body = Body::at(Vec3::ZERO);
             body.add_impulse(Vec3::Y);
             body.add_impulse(Vec3::Y * 2.3);
@@ -672,7 +672,7 @@ mod tests {
             sensitivity: 1.0,
         };
         let input = PlayerInput {
-            camera: PlayerCamera::new(0.0, 0.0, false, &config),
+            camera: PlayerCamera::new(crate::camera::Rotation::new(0.0, 0.0), false, &config),
             input_vec: Vec3::ZERO,
             jump_seq: 0,
         };
@@ -816,14 +816,14 @@ mod tests {
     }
 
     #[test]
-    fn jump_reaches_the_same_height_at_different_frame_rates() {
-        for fps in [30, 60, 240] {
+    fn jump_reaches_the_same_height_at_different_tick_rates() {
+        for tps in [30, 60, 240] {
             let mut body = Body::at(Vec3::ZERO);
             body.add_impulse(Vec3::Y * 3.3);
             let mut peak: f32 = 0.0;
-            for _ in 0..fps {
+            for _ in 0..tps {
                 body.step(
-                    1.0 / fps as f32,
+                    1.0 / tps as f32,
                     Vec3::ZERO,
                     Vec3::NEG_Y * 9.81,
                     &Empty,
@@ -832,19 +832,19 @@ mod tests {
                 );
                 peak = peak.max(body.pos().y);
             }
-            assert!((peak - 0.555).abs() < 0.002, "peak at {fps} FPS was {peak}");
+            assert!((peak - 0.555).abs() < 0.002, "peak at {tps} TPS was {peak}");
         }
     }
 
     #[test]
-    fn gravity_accumulates_at_high_altitude_across_different_frame_times() {
+    fn gravity_accumulates_at_high_altitude_across_different_tick_sizes() {
         let gravity = Vec3::NEG_Y * 9.81;
         let start = Vec3::Y * 4874.0;
-        for frames_per_second in [30, 240, 1000] {
+        for ticks_per_second in [30, 240, 1000] {
             let mut body = Body::at(start);
-            for _ in 0..frames_per_second {
+            for _ in 0..ticks_per_second {
                 body.step(
-                    1.0 / frames_per_second as f32,
+                    1.0 / ticks_per_second as f32,
                     Vec3::ZERO,
                     gravity,
                     &Empty,

@@ -89,12 +89,12 @@ pub struct Rotation {
 }
 
 impl PlayerCamera {
-    pub fn new(yaw: f32, pitch: f32, free_cam: bool, config: &CameraConfig) -> Self {
+    pub fn new(rot: Rotation, free_cam: bool, config: &CameraConfig) -> Self {
         let mut controller = Self {
             free_cam,
             input_acc: config.default_input_acc,
 
-            rot: Rotation::new(yaw, pitch),
+            rot,
         };
 
         controller.rot.normalize_angles();
@@ -137,13 +137,16 @@ impl PlayerCamera {
 
 impl Rotation {
     pub fn new(yaw: f32, pitch: f32) -> Self {
-        Self {
+        let mut rot = Self {
             yaw,
             pitch,
             inverted: false,
             dir: Vec3::ZERO,
             up: Vec3::Y,
-        }
+        };
+        rot.normalize_angles();
+        rot.update_basis();
+        rot
     }
 
     /// Rotates the camera by the given angle scaled by camera sensitivity.

@@ -69,13 +69,12 @@ mod tests {
     #[test]
     fn stick_look_scales_with_frame_time() {
         let state = GamepadState {
-            movement: Vec3::new(0.5, 1.0, -0.5),
             look: Vec2::new(-1.0, 0.5),
             ..Default::default()
         };
-        let slow_frame = state.input_vector();
-        let fast_frame = state.input_vector();
-        assert_eq!(slow_frame, fast_frame);
+        assert_eq!(state.turning(0.025), Vec2::new(-0.025, 0.0125));
+        assert_eq!(state.turning(0.05), state.turning(0.025) * 2.);
+        assert_eq!(state.turning(1.), state.turning(0.1));
     }
 
     #[test]

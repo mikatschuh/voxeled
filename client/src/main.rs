@@ -211,8 +211,10 @@ impl EventHandler for FrameThread<'static> {
                     {
                         self.player = Ok(Player {
                             camera: PlayerCamera::new(
-                                local.rot_end.yaw,
-                                local.rot_end.pitch,
+                                voxine::camera::Rotation::new(
+                                    local.rot_end.yaw,
+                                    local.rot_end.pitch,
+                                ),
                                 true,
                                 &self.config.camera,
                             ),

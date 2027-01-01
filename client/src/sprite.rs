@@ -205,7 +205,7 @@ mod tests {
                 .as_path(),
         )
         .unwrap();
-        let camera = PlayerCamera::new(0., 0., true, &config.camera);
+        let camera = PlayerCamera::new(Rotation::new(0.0, 0.0), true, &config.camera);
         let update = |id, pos: Vec3| EntityUpdate {
             id,
             path: Trajectory::stationary(pos.as_dvec3()),
@@ -237,7 +237,8 @@ mod tests {
 
         snapshot.entities.swap(1, 2);
         snapshot.entities.push(update(99, -Vec3::X));
-        snapshot.entities[1].rot_end = PlayerCamera::new(0.8, -0.4, true, &config.camera).rot;
+        snapshot.entities[1].rot_end =
+            PlayerCamera::new(Rotation::new(0.8, -0.4), true, &config.camera).rot;
         sample_sprites(&snapshot, 0.25, &mut sprites, None);
         assert_eq!(sprites.len(), 3);
         assert_eq!(sprites[0].pos, Vec3::Z);

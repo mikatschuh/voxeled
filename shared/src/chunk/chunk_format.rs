@@ -318,19 +318,11 @@ fn log2_round_down(x: usize) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use rand::{Rng, random, thread_rng};
+    use rand::{Rng, SeedableRng, rngs::StdRng};
 
     use crate::chunk::{CHUNK_VOLUME, idx_to_coord};
 
     use super::*;
-
-    fn exp_u16<R: Rng + ?Sized>(rng: &mut R, lambda: f64) -> u16 {
-        let max = u16::MAX as f64;
-        let u: f64 = rng.r#gen(); // [0,1)
-        // Truncate the exponential distribution to [0, 1], then scale to [0, u16::MAX]
-        let x01 = -((1.0 - u * (1.0 - (-lambda).exp())).ln()) / lambda;
-        (x01 * max).round() as u16
-    }
 
     #[test]
     fn set_does_not_skip_when_palette_zero_matches_target() {
@@ -350,32 +342,18 @@ mod tests {
 
     #[test]
     fn randomized_mutations_match_dense_buffer() {
-        let mut rng = thread_rng();
-        for _ in 0..100 {
-            let replaces = (0..50_000)
-                .map(|_| {
-                    (
-                        UVec3::new(
-                            random::<u32>() & 31,
-                            random::<u32>() & 31,
-                            random::<u32>() & 31,
-                        ),
-                        (exp_u16(&mut rng, 32.0) as f32).clamp(0., u16::MAX as f32) as u16,
-                    )
-                })
-                .collect::<Vec<(UVec3, VoxelType)>>();
-
-            let mut dense = [0_u16; CHUNK_VOLUME];
-            let mut chunk = Chunk::from_buffer(&dense);
-
-            replaces
-                .iter()
-                .for_each(|replace| dense[coords_to_1d_index(replace.0)] = replace.1);
-            replaces
-                .iter()
-                .for_each(|replace| chunk.set(replace.0, replace.1));
-
-            assert_eq!(chunk.to_buffer(), dense);
+        let mut rng = StdRng::seed_from_u64(42);
+        let mut dense = [0_u16; CHUNK_VOLUME];
+        let mut chunk = Chunk::from_buffer(&dense);
+        // Check the packed representation before and after palette growth.
+        for colors in [2, 4, 5, 16, 17, 256, 257, 4096, 65536] {
+            for _ in 0..CHUNK_VOLUME {
+                let index = rng.gen_range(0..CHUNK_VOLUME);
+                let value = rng.gen_range(0..colors) as u16;
+                dense[index] = value;
+                chunk.set(idx_to_coord(index), value);
+            }
+            assert_eq!(chunk.to_buffer(), dense, "palette range 0..{colors}");
         }
     }
 }

@@ -106,91 +106,51 @@ mod tests {
     use super::{PopError::Empty, PushError::Full, new as channel};
 
     #[test]
-    fn basic_send_recv() {
-        let (tx, rx) = channel(4);
-        tx.push(10).unwrap();
-        tx.push(20).unwrap();
-        assert_eq!(rx.pop().unwrap(), 10);
-        assert_eq!(rx.pop().unwrap(), 20);
-        assert_eq!(rx.pop().unwrap_err(), Empty);
-    }
-
-    #[test]
-    fn full_when_queue_is_full() {
+    fn producers_share_capacity_and_only_push_latest_evicts_the_oldest() {
         let (tx, rx) = channel(2);
-
+        let other = tx.clone();
         tx.push(1).unwrap();
-        tx.push(2).unwrap();
+        other.push(2).unwrap();
         assert_eq!(tx.push(3), Err(Full(3)));
-
-        assert_eq!(rx.pop().unwrap(), 1);
+        assert_eq!(rx.pop(), Ok(1));
         tx.push(3).unwrap();
-    }
-
-    #[test]
-    fn capacity_is_shared_across_all_producers() {
-        let (tx0, rx) = channel(1);
-        let tx1 = tx0.clone();
-
-        tx0.push(1).unwrap();
-        assert_eq!(tx1.push(10), Err(Full(10)));
-        assert_eq!(rx.pop().unwrap(), 1);
+        other.push_latest(4);
+        assert_eq!(rx.drain(), [3, 4]);
+        assert_eq!(rx.pop(), Err(Empty));
     }
 
     #[test]
     fn threaded_multi_producer_receives_everything_in_producer_order() {
-        let producers = 4usize;
-        let messages_per_producer = 20_000usize;
-        let (tx, rx) = channel::<u64>(1024);
-
-        let mut handles = Vec::with_capacity(producers);
-        for producer_id in 0..producers {
+        const PRODUCERS: usize = 4;
+        const MESSAGES: usize = 20_000;
+        let (tx, rx) = channel(1024);
+        let mut handles = Vec::new();
+        for id in 0..PRODUCERS {
             let tx = tx.clone();
             handles.push(thread::spawn(move || {
-                for seq in 0..messages_per_producer {
-                    let mut value = ((producer_id as u64) << 32) | (seq as u64);
-                    loop {
-                        match tx.push(value) {
-                            Ok(()) => break,
-                            Err(Full(v)) => {
-                                value = v;
-                                std::hint::spin_loop();
-                            }
-                        }
-                    }
+                for seq in 0..MESSAGES {
+                    tx.push_wait((id, seq));
                 }
             }));
         }
-        drop(tx);
 
-        let total = producers * messages_per_producer;
-        let mut received = 0usize;
-        let mut next_expected = vec![0usize; producers];
-        while received < total {
-            match rx.pop() {
-                Ok(value) => {
-                    let producer_id = (value >> 32) as usize;
-                    let seq = (value & 0xFFFF_FFFF) as usize;
-                    assert_eq!(seq, next_expected[producer_id]);
-                    next_expected[producer_id] += 1;
-                    received += 1;
-                }
-                Err(_) => std::hint::spin_loop(),
+        let mut next = [0; PRODUCERS];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let finished = handles.iter().all(thread::JoinHandle::is_finished);
+            for (id, seq) in rx.drain() {
+                assert_eq!(seq, next[id], "producer {id}");
+                next[id] += 1;
             }
+            if finished {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "stalled at {next:?}");
+            thread::yield_now();
         }
-
         for handle in handles {
             handle.join().unwrap();
         }
-    }
-
-    #[test]
-    fn drain_collects_all_current_items() {
-        let (tx, rx) = channel(8);
-        tx.push(1).unwrap();
-        tx.push(2).unwrap();
-        tx.push(3).unwrap();
-        assert_eq!(rx.drain(), vec![1, 2, 3]);
-        assert_eq!(rx.pop().unwrap_err(), Empty);
+        assert_eq!(next, [MESSAGES; PRODUCERS]);
     }
 }
